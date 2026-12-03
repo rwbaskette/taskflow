@@ -244,3 +244,39 @@ func TestListPaddedAllStatusBehavesAsAll(t *testing.T) {
 		})
 	}
 }
+
+func TestMaximumNArgsAndJSONFlag(t *testing.T) {
+	binPath, binCleanup := buildTaskflowBinary(t)
+	defer binCleanup()
+
+	dbDir := t.TempDir()
+
+	// Add a task via -j flag with zero positional args
+	if _, stderr, err := runTaskflow(t, binPath, dbDir, "add", "-j",
+		`{"id":"flag-1","milestone":"v1","title":"Flag Task","description":"Added with -j"}`); err != nil {
+		t.Fatalf("add -j failed: %v\nstderr: %s", err, stderr)
+	}
+
+	// List with zero positional args and no flags
+	stdout, stderr, err := runTaskflow(t, binPath, dbDir, "list")
+	if err != nil {
+		t.Fatalf("list with no args failed: %v\nstderr: %s", err, stderr)
+	}
+	var parsed map[string]interface{}
+	if err := json.Unmarshal([]byte(strings.TrimSpace(stdout)), &parsed); err != nil {
+		t.Fatalf("unmarshal list output: %v\nstdout: %s", err, stdout)
+	}
+	if parsed["total"] != float64(1) {
+		t.Errorf("list total = %v, want 1", parsed["total"])
+	}
+
+	// Reset-timedout with zero positional args defaults to 30m
+	if _, stderr, err := runTaskflow(t, binPath, dbDir, "reset-timedout"); err != nil {
+		t.Fatalf("reset-timedout with no args failed: %v\nstderr: %s", err, stderr)
+	}
+
+	// Passing 2 positional args must still fail Cobra validation
+	if _, _, err := runTaskflow(t, binPath, dbDir, "list", "{}", "{}"); err == nil {
+		t.Error("expected error when passing 2 positional args to list")
+	}
+}

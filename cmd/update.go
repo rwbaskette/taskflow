@@ -16,7 +16,7 @@ var updateCmd = &cobra.Command{
 	Example: `  task update '{"id":"1","title":"New title"}'
   echo '{"id":"1","status":"in_progress"}' | task update -
   task update -`,
-	Args: cobra.ExactArgs(1),
+	Args: cobra.MaximumNArgs(1),
 	Run: func(cmd *cobra.Command, args []string) {
 		database := openDB()
 		defer database.Close()

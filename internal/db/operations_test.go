@@ -4,6 +4,7 @@ import (
 	"errors"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -955,5 +956,95 @@ func TestCorruptTimestampTask(t *testing.T) {
 
 	if _, err := database.ReadTask("corrupt-2"); !strings.Contains(err.Error(), "parse blocked_by") {
 		t.Errorf("ReadTask: expected a blocked_by parse error, got %v", err)
+	}
+}
+
+func TestCreateTask_ConcurrentDuplicateID(t *testing.T) {
+	database := setupTestDB(t)
+	defer teardownTestDB(t, database)
+
+	const workers = 10
+	errs := make([]error, workers)
+	var wg sync.WaitGroup
+	wg.Add(workers)
+	for i := 0; i < workers; i++ {
+		go func(idx int) {
+			defer wg.Done()
+			errs[idx] = database.CreateTask(&Task{
+				ID:     "race-id",
+				Title:  "Concurrent Task",
+				Status: "todo",
+			})
+		}(i)
+	}
+	wg.Wait()
+
+	successes := 0
+	alreadyExists := 0
+	for _, err := range errs {
+		if err == nil {
+			successes++
+			continue
+		}
+		var dup *TaskAlreadyExistsError
+		if errors.As(err, &dup) {
+			alreadyExists++
+		} else {
+			t.Errorf("unexpected error (expected nil or *TaskAlreadyExistsError): %v", err)
+		}
+	}
+	if successes != 1 {
+		t.Errorf("successes = %d, want 1", successes)
+	}
+	if alreadyExists != workers-1 {
+		t.Errorf("TaskAlreadyExistsError count = %d, want %d", alreadyExists, workers-1)
+	}
+}
+
+func TestSoftDeleteTask_ReusedID(t *testing.T) {
+	database := setupTestDB(t)
+	defer teardownTestDB(t, database)
+
+	for i := 0; i < 2; i++ {
+		if err := database.CreateTask(&Task{
+			ID:     "reused-1",
+			Title:  "Iteration",
+			Status: "todo",
+		}); err != nil {
+			t.Fatalf("iteration %d CreateTask: %v", i, err)
+		}
+		if _, err := database.SoftDeleteTask("reused-1"); err != nil {
+			t.Fatalf("iteration %d SoftDeleteTask: %v", i, err)
+		}
+	}
+}
+
+func TestResetTimedOutTasks_GuardsConcurrentUpdate(t *testing.T) {
+	database := setupTestDB(t)
+	defer teardownTestDB(t, database)
+
+	twoHoursAgo := time.Now().UTC().Add(-2 * time.Hour).Truncate(time.Second)
+	if err := database.CreateTask(&Task{
+		ID:          "completed-just-now",
+		Title:       "Done Task",
+		Status:      "done",
+		LastUpdated: twoHoursAgo,
+	}); err != nil {
+		t.Fatalf("CreateTask: %v", err)
+	}
+
+	results, err := database.ResetTimedOutTasks(time.Now().UTC().Add(-30 * time.Minute))
+	if err != nil {
+		t.Fatalf("ResetTimedOutTasks: %v", err)
+	}
+	if len(results) != 0 {
+		t.Errorf("ResetTimedOutTasks reset %d tasks, want 0", len(results))
+	}
+	got, err := database.ReadTask("completed-just-now")
+	if err != nil {
+		t.Fatalf("ReadTask: %v", err)
+	}
+	if got.Status != "done" {
+		t.Errorf("status = %q, want 'done'", got.Status)
 	}
 }

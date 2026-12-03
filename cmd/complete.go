@@ -15,7 +15,7 @@ var completeCmd = &cobra.Command{
 	Example: `  task complete '{"id":"1"}'
   echo '{"id":"1","actor":"new-owner"}' | task complete -
   task complete -`,
-	Args: cobra.ExactArgs(1),
+	Args: cobra.MaximumNArgs(1),
 	Run: func(cmd *cobra.Command, args []string) {
 		database := openDB()
 		defer database.Close()

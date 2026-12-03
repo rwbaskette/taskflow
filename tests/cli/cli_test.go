@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -25,6 +26,9 @@ func TestMain(m *testing.M) {
 	defer os.RemoveAll(tmp)
 
 	bin := filepath.Join(tmp, "taskflow")
+	if runtime.GOOS == "windows" {
+		bin += ".exe"
+	}
 	// Resolve the module root relative to this test file.
 	moduleRoot := filepath.Join("..", "..")
 	absRoot, err := filepath.Abs(moduleRoot)
@@ -112,7 +116,11 @@ func runCLIWithEnv(t *testing.T, workdir string, env []string, args ...string) c
 // tempWorkdir creates an isolated temporary directory for a single test.
 func tempWorkdir(t *testing.T) string {
 	t.Helper()
-	return t.TempDir()
+	d := t.TempDir()
+	if resolved, err := filepath.EvalSymlinks(d); err == nil {
+		return resolved
+	}
+	return d
 }
 
 // addTask is a convenience helper that initializes the project (init) and
@@ -774,8 +782,24 @@ func TestReset_NoArguments(t *testing.T) {
 	dir := tempWorkdir(t)
 	initProject(t, dir)
 	r := runCLI(t, dir, "reset-timedout")
-	assertExitNonZero(t, r, "no args")
-	assertError(t, r, "no args")
+	assertExitZero(t, r, "no args defaults to 30m")
+	assertContains(t, r.combined, "No tasks were timed out.", "default reset output")
+}
+
+func TestList_NoArguments(t *testing.T) {
+	dir := tempWorkdir(t)
+	seedListTasks(t, dir)
+	r := runCLI(t, dir, "list")
+	assertExitZero(t, r, "list no args")
+	assertContains(t, r.combined, `"total": 3`, "all seeded tasks listed")
+}
+
+func TestAdd_JSONFlagNoPositionalArg(t *testing.T) {
+	dir := tempWorkdir(t)
+	initProject(t, dir)
+	r := runCLI(t, dir, "add", "-j", `{"id":"flag-1","title":"Flag Task","milestone":"v1","description":"via -j"}`)
+	assertExitZero(t, r, "add with -j flag")
+	assertContains(t, r.combined, "Task added successfully", "success message")
 }
 
 func TestReset_LargeTimeout(t *testing.T) {

@@ -17,7 +17,7 @@ var addCmd = &cobra.Command{
 	Example: `  task add '{"id":"1","title":"Implement login","milestone":"v1","description":"Add login"}'
   echo '{"id":"2","title":"Fix bug","milestone":"v1","description":"Fix memory leak"}' | task add -
   task add -`,
-	Args: cobra.ExactArgs(1),
+	Args: cobra.MaximumNArgs(1),
 	Run: func(cmd *cobra.Command, args []string) {
 		database := openDB()
 		defer database.Close()

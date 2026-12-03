@@ -442,6 +442,13 @@ func TestResetTimedOut_ResetsTimedOutTasks(t *testing.T) {
 	if result[0].Status != "todo" {
 		t.Errorf("expected reset status 'todo', got %s", result[0].Status)
 	}
+	wantPrev := oneHourAgo.Truncate(time.Second)
+	if !result[0].PreviousLastUpdated.Equal(wantPrev) {
+		t.Errorf("PreviousLastUpdated = %v, want %v", result[0].PreviousLastUpdated, wantPrev)
+	}
+	if !result[0].LastUpdated.After(wantPrev) {
+		t.Errorf("expected refreshed LastUpdated (%v) to be after PreviousLastUpdated (%v)", result[0].LastUpdated, wantPrev)
+	}
 
 	// The fresh task must be untouched
 	still, err := database.ReadTask("task-fresh")
