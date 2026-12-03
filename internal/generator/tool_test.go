@@ -211,12 +211,13 @@ func TestGenerateToolWrapperVersionEmbed(t *testing.T) {
 			"async function checkVersion(",
 			// Semver rule lines, pinned verbatim: 0.0.0 disables the rule;
 			// majors must match; a 0-major also pins the minor.
-			"if (runtimeVersion !== null) return;",
+			"const runtimeVersions = new Map();",
+			"if (runtimeVersions.has(bin)) return;",
 			"if (want.major === 0 && want.minor === 0 && want.patch === 0) return true;",
 			"if (want.major !== got.major) return false;",
 			"if (want.major === 0 && want.minor !== got.minor) return false;",
-			// Cache only on success.
-			"runtimeVersion = got;",
+			// Cache only on success, keyed by binary path.
+			"runtimeVersions.set(bin, got);",
 		} {
 			if !strings.Contains(result, want) {
 				t.Errorf("GenerateToolWrapper() output missing: %s", want)
