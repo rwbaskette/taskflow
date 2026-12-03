@@ -248,7 +248,7 @@ const TASKFLOW_PLUGIN_VERSION = {{printf "%q" .Version}};
 const DEFAULT_BINARY = {{printf "%q" .BinaryPath}};
 const NAMESPACE = "taskflow";
 
-let runtimeVersion = null;
+const runtimeVersions = new Map();
 
 function parseSemver(text) {
   const m = String(text).trim().match(/(\d+)\.(\d+)\.(\d+)/);
@@ -287,7 +287,7 @@ function runBinary(bin, args, options) {
 }
 
 async function checkVersion(bin) {
-  if (runtimeVersion !== null) return;
+  if (runtimeVersions.has(bin)) return;
   let out;
   try {
     out = await runBinary(bin, ["version"], {});
@@ -301,7 +301,7 @@ async function checkVersion(bin) {
   if (!compatible(parseSemver(TASKFLOW_PLUGIN_VERSION), got)) {
     throw new Error(` + "`" + `taskflow plugin was generated for taskflow ${TASKFLOW_PLUGIN_VERSION} but the installed taskflow reports ${got.major}.${got.minor}.${got.patch}; rebuild taskflow and regenerate the plugin: taskflow tool-wrapper --output .opencode/plugins/taskflow.ts` + "`" + `);
   }
-  runtimeVersion = got;
+  runtimeVersions.set(bin, got);
 }
 
 function makeDirectoryResolver(ctx, fallback) {
