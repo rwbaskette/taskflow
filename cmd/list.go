@@ -26,7 +26,7 @@ var listCmd = &cobra.Command{
   task list '{"sort_by":"status"}'
   task list '{"limit":10,"offset":0}'
   task list '{"id":"task-123"}'`,
-	Args: cobra.ExactArgs(1),
+	Args: cobra.MaximumNArgs(1),
 	Run: func(cmd *cobra.Command, args []string) {
 		doc := jsonDoc(listJSON, args, "{}")
 

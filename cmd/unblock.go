@@ -18,7 +18,7 @@ var unblockCmd = &cobra.Command{
 	Example: `  task unblock '{"id":"task-42"}'
   task unblock -j '{"id":"task-42","description":"Dependency resolved, ready to work"}'
   echo '{"id":"abc123"}' | task unblock -`,
-	Args: cobra.ExactArgs(1),
+	Args: cobra.MaximumNArgs(1),
 	Run: func(cmd *cobra.Command, args []string) {
 		database := openDB()
 		defer database.Close()

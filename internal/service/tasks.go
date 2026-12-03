@@ -184,38 +184,14 @@ func DeleteTask(database *db.DB, id string) (*DeleteTaskResult, error) {
 	}, nil
 }
 
-// ResetTimedOut finds in-progress tasks exceeding the timeout and resets
-// them to todo status. It returns the reset tasks with their true stored
-// state, including the refreshed LastUpdated stamped by the database.
-func ResetTimedOut(database *db.DB, timeoutMinutes int) ([]db.Task, error) {
+// ResetTimedOut finds in-progress tasks exceeding the timeout and atomically
+// resets them to todo status. Each returned entry carries both the updated
+// task state and PreviousLastUpdated (when it originally entered in_progress).
+func ResetTimedOut(database *db.DB, timeoutMinutes int) ([]db.ResetTaskResult, error) {
 	if timeoutMinutes <= 0 {
 		return nil, ErrInvalidTimeout
 	}
 
-	// Find all in-progress tasks
-	filter := db.TaskFilter{
-		Status: "in_progress",
-	}
-
-	inProgressTasks, err := database.ListTasks(filter)
-	if err != nil {
-		return nil, err
-	}
-
-	// Reset each timed-out task (elapsed since last update exceeds the
-	// timeout) to todo status.
-	timeoutDuration := time.Duration(timeoutMinutes) * time.Minute
-	resetTasks := make([]db.Task, 0, len(inProgressTasks))
-	for _, task := range inProgressTasks {
-		if time.Since(task.LastUpdated) <= timeoutDuration {
-			continue
-		}
-		task.Status = "todo"
-		if err := database.UpdateTask(&task); err != nil {
-			return nil, err
-		}
-		resetTasks = append(resetTasks, task)
-	}
-
-	return resetTasks, nil
+	cutoff := time.Now().UTC().Add(-time.Duration(timeoutMinutes) * time.Minute)
+	return database.ResetTimedOutTasks(cutoff)
 }

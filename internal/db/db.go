@@ -43,9 +43,10 @@ func NewDB(dbPath string) (*DB, error) {
 		return nil, fmt.Errorf("failed to open database: %w", err)
 	}
 
-	// Configure connection pool settings
-	conn.SetMaxOpenConns(25)
-	conn.SetMaxIdleConns(5)
+	// Configure connection pool settings: a single connection avoids
+	// intra-process SQLite lock contention in short-lived CLI processes.
+	conn.SetMaxOpenConns(1)
+	conn.SetMaxIdleConns(1)
 	conn.SetConnMaxLifetime(5 * time.Minute)
 
 	// Verify the connection is valid
@@ -60,12 +61,18 @@ func NewDB(dbPath string) (*DB, error) {
 		path: absPath,
 	}
 
-	// Create the tables from the embedded schema. The schema is compiled into
-	// the binary via //go:embed schema.sql (a missing file is a build error),
-	// so no filesystem lookup is needed at runtime.
-	if _, err := conn.Exec(string(embeddedSchema)); err != nil {
+	// Only run DDL when the schema tables are not yet present, so read-only
+	// CLI invocations avoid acquiring SQLite schema write locks on startup.
+	var schemaReady bool
+	if err := conn.QueryRow(`SELECT COUNT(*) = 2 FROM sqlite_master WHERE type = 'table' AND name IN ('tasks', 'deleted_tasks')`).Scan(&schemaReady); err != nil {
 		conn.Close()
-		return nil, fmt.Errorf("failed to execute schema: %w", err)
+		return nil, fmt.Errorf("failed to inspect schema: %w", err)
+	}
+	if !schemaReady {
+		if _, err := conn.Exec(embeddedSchema); err != nil {
+			conn.Close()
+			return nil, fmt.Errorf("failed to execute schema: %w", err)
+		}
 	}
 
 	return database, nil

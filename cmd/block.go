@@ -16,7 +16,7 @@ var blockCmd = &cobra.Command{
 	Example: `  task block '{"id":"1","reason":"Waiting for API documentation"}'
   echo '{"id":"abc123","reason":"Dependency not available"}' | task block -
   task block -`,
-	Args: cobra.ExactArgs(1),
+	Args: cobra.MaximumNArgs(1),
 	Run: func(cmd *cobra.Command, args []string) {
 		database := openDB()
 		defer database.Close()

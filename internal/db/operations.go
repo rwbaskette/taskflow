@@ -142,16 +142,6 @@ func (db *DB) CreateTask(t *Task) error {
 		return err
 	}
 
-	// Check if the task already exists
-	var exists bool
-	err := db.conn.QueryRow(`SELECT EXISTS(SELECT 1 FROM tasks WHERE id = ?)`, t.ID).Scan(&exists)
-	if err != nil {
-		return fmt.Errorf("failed to check task existence: %w", err)
-	}
-	if exists {
-		return &TaskAlreadyExistsError{ID: t.ID}
-	}
-
 	// Set Created to now if not set
 	if t.Created.IsZero() {
 		t.Created = time.Now().UTC()
@@ -168,7 +158,7 @@ func (db *DB) CreateTask(t *Task) error {
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`
 
-	_, err = db.conn.Exec(query,
+	_, err := db.conn.Exec(query,
 		t.ID,
 		t.Milestone,
 		t.Sprint,
@@ -181,6 +171,9 @@ func (db *DB) CreateTask(t *Task) error {
 		t.LastUpdated.Format(time.RFC3339),
 	)
 	if err != nil {
+		if strings.Contains(err.Error(), "UNIQUE constraint failed") {
+			return &TaskAlreadyExistsError{ID: t.ID}
+		}
 		return fmt.Errorf("failed to create task: %w", err)
 	}
 
@@ -282,7 +275,7 @@ func (db *DB) SoftDeleteTask(id string) (time.Time, error) {
 
 	deletedOn := time.Now().UTC()
 	insertQuery := `
-		INSERT INTO deleted_tasks (id, milestone, sprint, title, description, status, actor, blocked_by, created, last_updated, deleted_on)
+		INSERT OR REPLACE INTO deleted_tasks (id, milestone, sprint, title, description, status, actor, blocked_by, created, last_updated, deleted_on)
 		SELECT id, milestone, sprint, title, description, status, actor, blocked_by, created, last_updated, ?
 		FROM tasks WHERE id = ?
 	`
@@ -483,4 +476,64 @@ func (db *DB) UnblockTask(id string, newDescription string) (*Task, error) {
 	}
 
 	return db.ReadTask(id)
+}
+
+// ResetTaskResult pairs a reset task (in its new stored 'todo' state) with its
+// previous LastUpdated timestamp before the reset, so callers can report when
+// the task originally entered in_progress.
+type ResetTaskResult struct {
+	Task
+	PreviousLastUpdated time.Time
+}
+
+// ResetTimedOutTasks atomically transitions in-progress tasks whose
+// last_updated timestamp is older than cutoff back to 'todo' status. Each
+// UPDATE guards on both status = 'in_progress' and the observed last_updated
+// value so a task completed or updated concurrently cannot be clobbered.
+func (db *DB) ResetTimedOutTasks(cutoff time.Time) ([]ResetTaskResult, error) {
+	if db == nil || db.conn == nil {
+		return nil, ErrNilDB
+	}
+
+	candidates, err := db.ListTasks(TaskFilter{Status: "in_progress"})
+	if err != nil {
+		return nil, err
+	}
+
+	now := time.Now().UTC().Truncate(time.Second)
+	nowStr := now.Format(time.RFC3339)
+	results := make([]ResetTaskResult, 0, len(candidates))
+
+	for _, task := range candidates {
+		if !task.LastUpdated.Before(cutoff) {
+			continue
+		}
+		prev := task.LastUpdated
+		prevStr := prev.Format(time.RFC3339)
+
+		res, err := db.conn.Exec(
+			`UPDATE tasks SET status = 'todo', last_updated = ? WHERE id = ? AND status = 'in_progress' AND last_updated = ?`,
+			nowStr, task.ID, prevStr,
+		)
+		if err != nil {
+			return nil, fmt.Errorf("failed to reset timed-out task %q: %w", task.ID, err)
+		}
+		affected, err := res.RowsAffected()
+		if err != nil {
+			return nil, fmt.Errorf("failed to get rows affected for %q: %w", task.ID, err)
+		}
+		if affected == 0 {
+			// Task was completed, modified, or deleted concurrently; skip safely.
+			continue
+		}
+
+		task.Status = "todo"
+		task.LastUpdated = now
+		results = append(results, ResetTaskResult{
+			Task:                task,
+			PreviousLastUpdated: prev,
+		})
+	}
+
+	return results, nil
 }

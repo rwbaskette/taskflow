@@ -2,8 +2,11 @@ package cmd
 
 import (
 	"bytes"
+	"strings"
 	"testing"
+	"time"
 
+	"github.com/rwbaskette/taskflow/internal/db"
 	"github.com/spf13/cobra"
 )
 
@@ -176,5 +179,37 @@ func TestResetValidationFlags(t *testing.T) {
 				t.Errorf("Expected flag '%s' to not exist", tt.flag)
 			}
 		})
+	}
+}
+
+func TestResetPrintsPreviousLastUpdated(t *testing.T) {
+	binPath, binCleanup := buildTaskflowBinary(t)
+	defer binCleanup()
+
+	dbDir := t.TempDir()
+	database, err := db.NewDB(dbDir + "/tasks.db")
+	if err != nil {
+		t.Fatalf("NewDB: %v", err)
+	}
+	twoHoursAgo := time.Now().UTC().Add(-2 * time.Hour).Truncate(time.Second)
+	if err := database.CreateTask(&db.Task{
+		ID:          "stale-1",
+		Milestone:   "v1",
+		Title:       "Stale Task",
+		Description: "desc",
+		Status:      "in_progress",
+		LastUpdated: twoHoursAgo,
+	}); err != nil {
+		t.Fatalf("CreateTask: %v", err)
+	}
+	_ = database.Close()
+
+	stdout, stderr, err := runTaskflow(t, binPath, dbDir, "reset-timedout", `{"minutes":30}`)
+	if err != nil {
+		t.Fatalf("reset-timedout failed: %v\nstderr: %s", err, stderr)
+	}
+	wantSince := twoHoursAgo.Format("2006-01-02 15:04:05")
+	if !strings.Contains(stdout, wantSince) {
+		t.Errorf("reset-timedout output = %q, want pre-reset timestamp %q", stdout, wantSince)
 	}
 }

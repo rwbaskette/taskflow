@@ -18,7 +18,7 @@ var resetCmd = &cobra.Command{
 	Example: `  task reset-timedout '{"minutes":30}'
   echo '{"minutes":60}' | task reset-timedout -
   task reset-timedout -`,
-	Args: cobra.ExactArgs(1),
+	Args: cobra.MaximumNArgs(1),
 	Run: func(cmd *cobra.Command, args []string) {
 		doc := jsonDoc(resetJSON, args, "{}")
 
@@ -49,7 +49,7 @@ var resetCmd = &cobra.Command{
 			fmt.Printf("  - %s: %s (was in progress since %s)\n",
 				task.ID,
 				task.Title,
-				task.LastUpdated.Format("2006-01-02 15:04:05"))
+				task.PreviousLastUpdated.Format("2006-01-02 15:04:05"))
 		}
 	},
 }

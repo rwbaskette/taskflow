@@ -17,7 +17,7 @@ var deleteCmd = &cobra.Command{
 	Example: `  task delete '{"id":"1"}'
   echo '{"id":"abc123"}' | task delete -
   task delete -`,
-	Args: cobra.ExactArgs(1),
+	Args: cobra.MaximumNArgs(1),
 	Run: func(cmd *cobra.Command, args []string) {
 		doc := jsonDoc(deleteJSON, args, "")
 
