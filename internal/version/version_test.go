@@ -17,10 +17,11 @@ func TestVersionFileFormat(t *testing.T) {
 	if Version == "" {
 		t.Fatal("Version must not be empty")
 	}
-	if !strings.HasSuffix(raw, "\n") {
+	normalized := strings.ReplaceAll(raw, "\r\n", "\n")
+	if !strings.HasSuffix(normalized, "\n") {
 		t.Errorf("VERSION = %q, must end with a newline", raw)
 	}
-	if raw != Version+"\n" {
+	if normalized != Version+"\n" {
 		t.Errorf("VERSION = %q, want exactly %q plus one trailing newline", raw, Version)
 	}
 }

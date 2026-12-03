@@ -14,8 +14,17 @@ import (
 // covered by internal/anchor tests (temp-dir anchors); the only no-env unit
 // test here is TestDefaultDBPath_NoEnvFindsDirAnchor (design section 10).
 
+func evalTempDir(t *testing.T) string {
+	t.Helper()
+	d := t.TempDir()
+	if resolved, err := filepath.EvalSymlinks(d); err == nil {
+		return resolved
+	}
+	return d
+}
+
 func TestDefaultDBPath_WithEnvVar(t *testing.T) {
-	base := t.TempDir()
+	base := evalTempDir(t)
 	t.Setenv("TASKFLOW_DIR", filepath.Join(base, "custom", "taskflow"))
 
 	got, err := DefaultDBPath()
@@ -33,7 +42,7 @@ func TestDefaultDBPath_WithEmptyEnvVar(t *testing.T) {
 	// skipped and the anchor walk runs (design section 3).
 	t.Run("bare temp dir, no anchor: not-found", func(t *testing.T) {
 		t.Setenv("TASKFLOW_DIR", "")
-		dir := t.TempDir()
+		dir := evalTempDir(t)
 		t.Chdir(dir)
 
 		got, err := DefaultDBPath()
@@ -51,7 +60,7 @@ func TestDefaultDBPath_WithEmptyEnvVar(t *testing.T) {
 
 	t.Run("temp dir with a .taskflow dir anchor: resolved", func(t *testing.T) {
 		t.Setenv("TASKFLOW_DIR", "")
-		dir := t.TempDir()
+		dir := evalTempDir(t)
 		t.Chdir(dir)
 		if err := os.MkdirAll(filepath.Join(dir, ".taskflow"), 0o755); err != nil {
 			t.Fatalf("create anchor dir: %v", err)
@@ -74,7 +83,7 @@ func TestDefaultDBPath_WithEmptyEnvVar(t *testing.T) {
 }
 
 func TestDefaultDBPath_AbsolutePath(t *testing.T) {
-	base := t.TempDir()
+	base := evalTempDir(t)
 	t.Setenv("TASKFLOW_DIR", filepath.Join(base, "opt", "data"))
 
 	got, err := DefaultDBPath()
@@ -105,7 +114,7 @@ func TestDefaultDBPath_RelativePath(t *testing.T) {
 }
 
 func TestDefaultDBPath_TrailingSlash(t *testing.T) {
-	base := t.TempDir()
+	base := evalTempDir(t)
 	t.Setenv("TASKFLOW_DIR", filepath.Join(base, "work")+string(filepath.Separator))
 
 	got, err := DefaultDBPath()
@@ -135,7 +144,7 @@ func TestDefaultDBPath_NoEnvFindsDirAnchor(t *testing.T) {
 		}
 	})
 
-	dir := t.TempDir()
+	dir := evalTempDir(t)
 	t.Chdir(dir)
 
 	if err := os.MkdirAll(filepath.Join(dir, ".taskflow"), 0o755); err != nil {
