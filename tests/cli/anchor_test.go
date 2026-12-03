@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -302,6 +303,7 @@ func TestInitResidualScatterInSubdir(t *testing.T) {
 func TestInitProtectedDirGuard(t *testing.T) {
 	tmpHome := tempWorkdir(t)
 	t.Setenv("HOME", tmpHome)
+	t.Setenv("USERPROFILE", tmpHome)
 
 	r := runCLI(t, tmpHome, "init")
 	if r.exitCode != 2 {
@@ -721,8 +723,8 @@ func TestInitTargetValidationAndWrite(t *testing.T) {
 	})
 
 	t.Run("unwritable parent keeps pointer with warning", func(t *testing.T) {
-		if os.Getuid() == 0 {
-			t.Skip("permission test requires a non-root user")
+		if runtime.GOOS == "windows" || os.Getuid() == 0 {
+			t.Skip("POSIX directory permission test requires a non-root Unix user")
 		}
 		dir := tempWorkdir(t)
 		locked := filepath.Join(dir, "locked")
@@ -767,8 +769,8 @@ func TestInitTargetValidationAndWrite(t *testing.T) {
 	})
 
 	t.Run("failed repair prints underlying error and keeps pointer", func(t *testing.T) {
-		if os.Getuid() == 0 {
-			t.Skip("permission test requires a non-root user")
+		if runtime.GOOS == "windows" || os.Getuid() == 0 {
+			t.Skip("POSIX directory permission test requires a non-root Unix user")
 		}
 		dir := tempWorkdir(t)
 		locked := filepath.Join(dir, "locked")
@@ -865,6 +867,16 @@ func TestSiblingWorktreeSharing(t *testing.T) {
 	if err := os.MkdirAll(repo, 0o755); err != nil {
 		t.Fatalf("setup: %v", err)
 	}
+	t.Cleanup(func() {
+		// Git marks loose object files read-only (0444), which prevents
+		// TempDir cleanup from removing them on Windows.
+		_ = filepath.WalkDir(repo, func(p string, d os.DirEntry, err error) error {
+			if err == nil && !d.IsDir() {
+				_ = os.Chmod(p, 0o666)
+			}
+			return nil
+		})
+	})
 	gitHome := filepath.Join(dir, "githome")
 	if err := os.MkdirAll(gitHome, 0o755); err != nil {
 		t.Fatalf("setup: %v", err)

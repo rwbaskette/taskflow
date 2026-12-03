@@ -12,6 +12,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -106,7 +107,7 @@ func TestReplacePointerWithDirAnchorRestoreOnCreateFailure(t *testing.T) {
 // directory removal nor the pointer rewrite can succeed, and the returned
 // error must say the pointer needs a manual restore.
 func TestReplacePointerWithDirAnchorRestoreFailureSurfaced(t *testing.T) {
-	if os.Getuid() == 0 {
+	if runtime.GOOS != "windows" && os.Getuid() == 0 {
 		t.Skip("permission test requires a non-root user")
 	}
 	dir := t.TempDir()
@@ -114,17 +115,27 @@ func TestReplacePointerWithDirAnchorRestoreFailureSurfaced(t *testing.T) {
 
 	create := func(path string) error {
 		// db.NewDB's MkdirAll first (dir still writable), then lock the
-		// holder dir so the restore cannot remove the directory nor
+		// holder/anchor dir so the restore cannot remove the directory nor
 		// rewrite the pointer.
 		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 			return err
 		}
-		if err := os.Chmod(dir, 0o555); err != nil {
-			return err
+		if runtime.GOOS == "windows" {
+			// On Windows, chmod does not block directory removal; holding an
+			// open file handle inside .taskflow prevents os.RemoveAll.
+			f, err := os.Create(filepath.Join(filepath.Dir(path), "lock"))
+			if err != nil {
+				return err
+			}
+			t.Cleanup(func() { _ = f.Close() })
+		} else {
+			if err := os.Chmod(dir, 0o555); err != nil {
+				return err
+			}
+			t.Cleanup(func() { _ = os.Chmod(dir, 0o755) })
 		}
 		return errors.New("injected db failure after the directory was created")
 	}
-	t.Cleanup(func() { _ = os.Chmod(dir, 0o755) })
 
 	err := replacePointerWithDirAnchor(dir, create)
 	if err == nil {

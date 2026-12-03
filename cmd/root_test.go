@@ -3,6 +3,7 @@ package cmd
 import (
 	"bytes"
 	"regexp"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -205,10 +206,14 @@ func TestRenderAnchorErrorNotFoundRootChain(t *testing.T) {
 	// Chain length 1 with an absolute start dir: the walk started at the
 	// filesystem root, so the launcher-cwd note must appear, before the
 	// remedy lines.
-	err := &anchor.AnchorError{Chain: []string{"/"}, Reason: anchor.ReasonNotFound}
+	root := "/"
+	if runtime.GOOS == "windows" {
+		root = `C:\`
+	}
+	err := &anchor.AnchorError{Chain: []string{root}, Reason: anchor.ReasonNotFound}
 	out := renderAnchorError(err)
 
-	note := "note: the search started at the filesystem root; the process that started taskflow ran with cwd=/ and no anchor can exist above it; fix the launcher's working directory or set TASKFLOW_DIR\n"
+	note := "note: the search started at the filesystem root; the process that started taskflow ran with cwd=" + root + " and no anchor can exist above it; fix the launcher's working directory or set TASKFLOW_DIR\n"
 	if !strings.Contains(out, note) {
 		t.Errorf("renderAnchorError() output missing root-start note:\n%s", out)
 	}

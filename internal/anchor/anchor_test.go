@@ -8,6 +8,17 @@ import (
 	"testing"
 )
 
+// evalTempDir returns a t.TempDir() resolved through filepath.EvalSymlinks so
+// tests match Resolve's symlink/8.3-short-name resolution on macOS and Windows.
+func evalTempDir(t *testing.T) string {
+	t.Helper()
+	d := t.TempDir()
+	if resolved, err := filepath.EvalSymlinks(d); err == nil {
+		return resolved
+	}
+	return d
+}
+
 // writePointer writes a pointer file with the given content at dir/.taskflow.
 func writePointer(t *testing.T, dir, content string) {
 	t.Helper()
@@ -33,7 +44,7 @@ func chdirAt(t *testing.T, dir string) {
 }
 
 func TestResolve_FindsDirAnchorThreeLevelsUp(t *testing.T) {
-	base := t.TempDir()
+	base := evalTempDir(t)
 	makeAnchorHome(t, base)
 	l1 := filepath.Join(base, "l1")
 	l2 := filepath.Join(l1, "l2")
@@ -77,10 +88,10 @@ func TestResolve_FindsDirAnchorThreeLevelsUp(t *testing.T) {
 func TestResolve_PointerAnchorSeveralLevelsUp(t *testing.T) {
 	// The shared anchor lives outside the walked tree; the pointer file sits
 	// two levels up from the start dir.
-	shared := t.TempDir()
+	shared := evalTempDir(t)
 	home := makeAnchorHome(t, shared)
 
-	tree := t.TempDir()
+	tree := evalTempDir(t)
 	sub := filepath.Join(tree, "sub")
 	deep := filepath.Join(sub, "deep")
 	if err := os.MkdirAll(deep, 0o755); err != nil {
@@ -119,7 +130,7 @@ func TestResolve_PointerAnchorSeveralLevelsUp(t *testing.T) {
 }
 
 func TestResolve_RelativePointerTarget(t *testing.T) {
-	base := t.TempDir()
+	base := evalTempDir(t)
 	sharedHome := filepath.Join(base, "shared", anchorName)
 	if err := os.MkdirAll(sharedHome, 0o755); err != nil {
 		t.Fatalf("mkdir shared home: %v", err)
@@ -164,7 +175,7 @@ func TestResolve_RelativePointerTarget(t *testing.T) {
 }
 
 func TestParsePointer_SyntaxAndWhitespace(t *testing.T) {
-	tmp := t.TempDir()
+	tmp := evalTempDir(t)
 	validHome := makeAnchorHome(t, tmp)
 
 	tests := []struct {
@@ -225,7 +236,7 @@ func TestParsePointer_SyntaxAndWhitespace(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			dir := t.TempDir()
+			dir := evalTempDir(t)
 			file := filepath.Join(dir, anchorName)
 			writePointer(t, dir, tt.content)
 
@@ -262,7 +273,7 @@ func TestParsePointer_SyntaxAndWhitespace(t *testing.T) {
 }
 
 func TestParsePointer_NestedPointerTarget(t *testing.T) {
-	tmp := t.TempDir()
+	tmp := evalTempDir(t)
 	// The target is itself a .taskflow regular file: nested pointer, malformed.
 	nested := filepath.Join(tmp, "other")
 	if err := os.MkdirAll(nested, 0o755); err != nil {
@@ -272,7 +283,7 @@ func TestParsePointer_NestedPointerTarget(t *testing.T) {
 		t.Fatalf("write nested pointer: %v", err)
 	}
 
-	dir := t.TempDir()
+	dir := evalTempDir(t)
 	writePointer(t, dir, "database: "+filepath.Join(nested, anchorName)+"\n")
 	_, aerr := parsePointer(filepath.Join(dir, anchorName))
 	if aerr == nil {
@@ -284,7 +295,7 @@ func TestParsePointer_NestedPointerTarget(t *testing.T) {
 }
 
 func TestParsePointer_WrongTypeTargets(t *testing.T) {
-	tmp := t.TempDir()
+	tmp := evalTempDir(t)
 	plainDir := filepath.Join(tmp, "plaindir")
 	if err := os.Mkdir(plainDir, 0o755); err != nil {
 		t.Fatalf("mkdir: %v", err)
@@ -308,7 +319,7 @@ func TestParsePointer_WrongTypeTargets(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			dir := t.TempDir()
+			dir := evalTempDir(t)
 			writePointer(t, dir, "database: "+tt.target+"\n")
 			_, aerr := parsePointer(filepath.Join(dir, anchorName))
 			if aerr == nil {
@@ -322,7 +333,7 @@ func TestParsePointer_WrongTypeTargets(t *testing.T) {
 }
 
 func TestParsePointer_ExistingDBFileTargetIsValid(t *testing.T) {
-	tmp := t.TempDir()
+	tmp := evalTempDir(t)
 	dbFile := filepath.Join(tmp, "shared", "tasks.db")
 	if err := os.MkdirAll(filepath.Dir(dbFile), 0o755); err != nil {
 		t.Fatalf("mkdir: %v", err)
@@ -331,7 +342,7 @@ func TestParsePointer_ExistingDBFileTargetIsValid(t *testing.T) {
 		t.Fatalf("write: %v", err)
 	}
 
-	dir := t.TempDir()
+	dir := evalTempDir(t)
 	writePointer(t, dir, "database: "+dbFile+"\n")
 	a, aerr := parsePointer(filepath.Join(dir, anchorName))
 	if aerr != nil {
@@ -352,7 +363,7 @@ func TestParsePointer_ExistingDBFileTargetIsValid(t *testing.T) {
 }
 
 func TestParsePointer_MissingValidNamesDangling(t *testing.T) {
-	tmp := t.TempDir()
+	tmp := evalTempDir(t)
 	missingHome := filepath.Join(tmp, "gone", anchorName)
 	missingDB := filepath.Join(tmp, "elsewhere", "tasks.db")
 
@@ -374,7 +385,7 @@ func TestParsePointer_MissingValidNamesDangling(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			dir := t.TempDir()
+			dir := evalTempDir(t)
 			writePointer(t, dir, "database: "+tt.target+"\n")
 			a, aerr := parsePointer(filepath.Join(dir, anchorName))
 			if aerr != nil {
@@ -394,8 +405,8 @@ func TestParsePointer_MissingValidNamesDangling(t *testing.T) {
 }
 
 func TestParsePointer_MissingWrongNameMalformed(t *testing.T) {
-	dir := t.TempDir()
-	writePointer(t, dir, "database: "+filepath.Join(t.TempDir(), "straydb.sqlite")+"\n")
+	dir := evalTempDir(t)
+	writePointer(t, dir, "database: "+filepath.Join(evalTempDir(t), "straydb.sqlite")+"\n")
 	_, aerr := parsePointer(filepath.Join(dir, anchorName))
 	if aerr == nil {
 		t.Fatal("parsePointer = success, want malformed error for wrong-named missing target")
@@ -409,7 +420,7 @@ func TestParsePointer_ReadErrorAfterStatIsMalformed(t *testing.T) {
 	if os.Getuid() == 0 {
 		t.Skip("running as root: permission checks do not apply")
 	}
-	dir := t.TempDir()
+	dir := evalTempDir(t)
 	file := filepath.Join(dir, anchorName)
 	writePointer(t, dir, "database: /x\n")
 	if err := os.Chmod(file, 0o000); err != nil {
@@ -428,7 +439,7 @@ func TestParsePointer_ReadErrorAfterStatIsMalformed(t *testing.T) {
 }
 
 func TestResolve_DanglingPointerStopsWalk(t *testing.T) {
-	base := t.TempDir()
+	base := evalTempDir(t)
 	// Target missing on disk; the pointer sits at base.
 	writePointer(t, base, "database: "+filepath.Join(base, "gone", anchorName)+"\n")
 	start := filepath.Join(base, "sub")
@@ -457,7 +468,7 @@ func TestResolve_DanglingPointerStopsWalk(t *testing.T) {
 }
 
 func TestResolve_SymlinkedStartDir(t *testing.T) {
-	base := t.TempDir()
+	base := evalTempDir(t)
 	real := filepath.Join(base, "real")
 	if err := os.Mkdir(real, 0o755); err != nil {
 		t.Fatalf("mkdir: %v", err)
@@ -483,7 +494,7 @@ func TestResolve_SymlinkedStartDir(t *testing.T) {
 }
 
 func TestEvalStart_FallsBackToRawString(t *testing.T) {
-	base := t.TempDir()
+	base := evalTempDir(t)
 	real := filepath.Join(base, "real")
 	if err := os.Mkdir(real, 0o755); err != nil {
 		t.Fatalf("mkdir: %v", err)
@@ -500,7 +511,7 @@ func TestEvalStart_FallsBackToRawString(t *testing.T) {
 }
 
 func TestResolve_DanglingSymlinkInStartPathDoesNotAbort(t *testing.T) {
-	base := t.TempDir()
+	base := evalTempDir(t)
 	makeAnchorHome(t, base)
 	real := filepath.Join(base, "real")
 	if err := os.Mkdir(real, 0o755); err != nil {
@@ -535,7 +546,7 @@ func TestResolve_PermissionDeniedAncestorDoesNotAbort(t *testing.T) {
 	if os.Getuid() == 0 {
 		t.Skip("running as root: permission-denied ancestor cannot be simulated")
 	}
-	base := t.TempDir()
+	base := evalTempDir(t)
 	makeAnchorHome(t, base)
 	secret := filepath.Join(base, "secret")
 	deep := filepath.Join(secret, "deep")
@@ -575,7 +586,7 @@ func TestResolve_PermissionDeniedAncestorNotFoundAtRoot(t *testing.T) {
 	}
 	// No anchor anywhere on the way up (the temp tree is bare); the denied
 	// ancestor is skipped and the walk ends with not-found at the root.
-	base := t.TempDir()
+	base := evalTempDir(t)
 	secret := filepath.Join(base, "secret")
 	deep := filepath.Join(secret, "deep")
 	if err := os.MkdirAll(deep, 0o755); err != nil {
@@ -602,8 +613,8 @@ func TestResolve_PermissionDeniedAncestorNotFoundAtRoot(t *testing.T) {
 
 func TestResolve_NotFoundChainEndsAtRoot(t *testing.T) {
 	// A bare temp dir: no anchor anywhere on the way up (the repo's own
-	// .taskflow is not an ancestor of t.TempDir()).
-	tmp := t.TempDir()
+	// .taskflow is not an ancestor of evalTempDir(t)).
+	tmp := evalTempDir(t)
 	_, aerr := Resolve(tmp)
 	if aerr == nil {
 		t.Fatal("Resolve = success, want not-found")
@@ -621,8 +632,9 @@ func TestResolve_NotFoundChainEndsAtRoot(t *testing.T) {
 }
 
 func TestIsProtectedDir(t *testing.T) {
-	home := t.TempDir()
+	home := evalTempDir(t)
 	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
 
 	tests := []struct {
 		name string
@@ -632,7 +644,7 @@ func TestIsProtectedDir(t *testing.T) {
 		{name: "home directory", dir: home, want: true},
 		{name: "home directory with trailing separator", dir: home + string(os.PathSeparator), want: true},
 		{name: "filesystem root", dir: "/", want: true},
-		{name: "temp dir", dir: t.TempDir(), want: false},
+		{name: "temp dir", dir: evalTempDir(t), want: false},
 		{name: "subdirectory of home", dir: filepath.Join(home, "sub"), want: false},
 	}
 	for _, tt := range tests {
@@ -646,7 +658,7 @@ func TestIsProtectedDir(t *testing.T) {
 
 func TestAnchorError_ErrorAndUnwrapping(t *testing.T) {
 	// Not-found from a bare tree.
-	tmp := t.TempDir()
+	tmp := evalTempDir(t)
 	_, err := Resolve(tmp)
 	if err == nil {
 		t.Fatal("Resolve = success, want not-found")
@@ -666,7 +678,7 @@ func TestAnchorError_ErrorAndUnwrapping(t *testing.T) {
 	}
 
 	// Malformed pointer.
-	malDir := t.TempDir()
+	malDir := evalTempDir(t)
 	writePointer(t, malDir, "path: /x\n")
 	_, err = Resolve(malDir)
 	if err == nil {
@@ -684,7 +696,7 @@ func TestAnchorError_ErrorAndUnwrapping(t *testing.T) {
 	}
 
 	// Wrong-type pointer target.
-	wtDir := t.TempDir()
+	wtDir := evalTempDir(t)
 	plain := filepath.Join(wtDir, "plaindir")
 	if mkErr := os.Mkdir(plain, 0o755); mkErr != nil {
 		t.Fatalf("mkdir: %v", mkErr)
@@ -699,7 +711,7 @@ func TestAnchorError_ErrorAndUnwrapping(t *testing.T) {
 	}
 
 	// Dangling resolves to an anchor with a nil error, never ErrDanglingPointer.
-	dgDir := t.TempDir()
+	dgDir := evalTempDir(t)
 	writePointer(t, dgDir, "database: "+filepath.Join(dgDir, "gone", anchorName)+"\n")
 	a, err := Resolve(dgDir)
 	if err != nil {
