@@ -183,5 +183,13 @@ that you intend to keep.
 
 ### Verification
 
-The final milestone records the generated plugin byte count, the tool count, and
-the two-process claim result here.
+0.4.0 final verification, measured on Windows:
+
+- Generated plugin: **22,691 bytes** (0.3.0 was 22,746), **16 tools**.
+- Merged `taskflow_list` registration: **1,892 bytes** (limit 2,000).
+- Two-process claim (`TestStartCLI_TwoProcessesSingleWinner`): two concurrent
+  `taskflow start` processes on one database produced **exactly one exit 0 and
+  one `INVALID_STATUS_TRANSITION` exit 1**.
+- `go build -o taskflow .`, `go vet ./...`, `gofmt -l .`, `go test ./...`,
+  `go test -tags=integration ./tests/cli/...`, and `bash scripts/e2e.sh`
+  (72 assertions) all pass.

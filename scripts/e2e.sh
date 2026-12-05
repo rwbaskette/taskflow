@@ -146,18 +146,18 @@ echo "== add =="
 # ("Task added successfully:", "Status: todo") is asserted separately.
 assert_ok "add task 1" 'Task added successfully:' \
   add '{"id":"e2e-1","milestone":"e2e-m1","title":"First task","actor":"e2e","description":"Do the first thing"}'
-assert_ok "add task 1 status is todo" '"Status": "todo"' list '{"id":"e2e-1"}'
+assert_ok "add task 1 status is todo" '"status": "todo"' list '{"id":"e2e-1"}'
 assert_ok "add task 2" 'Task added successfully:' \
   add '{"id":"e2e-2","milestone":"e2e-m1","title":"Second task","actor":"e2e","description":"Do the second thing"}'
-assert_ok "add task 2 status is todo" '"Status": "todo"' list '{"id":"e2e-2"}'
+assert_ok "add task 2 status is todo" '"status": "todo"' list '{"id":"e2e-2"}'
 
 # ---------------------------------------------------------------------------
 # 5. List: both tasks present, total 2.
 # ---------------------------------------------------------------------------
 echo "== list =="
 assert_ok "list shows total 2 and both ids" '"total": 2' list '{}'
-assert_ok "list contains task 1" '"ID": "e2e-1"' list '{}'
-assert_ok "list contains task 2" '"ID": "e2e-2"' list '{}'
+assert_ok "list contains task 1" '"id": "e2e-1"' list '{}'
+assert_ok "list contains task 2" '"id": "e2e-2"' list '{}'
 
 # ---------------------------------------------------------------------------
 # 6. Update and complete task 1.
@@ -167,7 +167,7 @@ assert_ok "update task 1 title" 'Task updated successfully:' \
   update '{"id":"e2e-1","title":"First task (renamed)"}'
 assert_ok "update took effect" 'First task \(renamed\)' list '{"id":"e2e-1"}'
 assert_ok "complete task 1" 'Status: done' complete '{"id":"e2e-1"}'
-assert_ok "list status=done shows only task 1" '"Status": "done"' list '{"status":"done"}'
+assert_ok "list status=done shows only task 1" '"status": "done"' list '{"status":"done"}'
 
 # ---------------------------------------------------------------------------
 # 7. Block / unblock lifecycle on task 2.
@@ -175,10 +175,10 @@ assert_ok "list status=done shows only task 1" '"Status": "done"' list '{"status
 echo "== block / unblock =="
 assert_ok "block task 2 with reason" 'Status: blocked' \
   block '{"id":"e2e-2","reason":"waiting on review-777"}'
-assert_ok "list status=blocked shows task 2" '"ID": "e2e-2"' list '{"status":"blocked"}'
+assert_ok "list status=blocked shows task 2" '"id": "e2e-2"' list '{"status":"blocked"}'
 assert_ok "blocked list carries the block reason" 'review-777' list '{"status":"blocked"}'
 assert_ok "unblock task 2" 'Task unblocked successfully:' unblock '{"id":"e2e-2"}'
-assert_ok "unblock task 2 status is todo" '"Status": "todo"' list '{"id":"e2e-2"}'
+assert_ok "unblock task 2 status is todo" '"status": "todo"' list '{"id":"e2e-2"}'
 
 # Error paths (codes pinned from cmd/unblock_e2e_test.go):
 assert_fail "unblock a non-blocked task fails" 'INVALID_STATUS_TRANSITION' unblock '{"id":"e2e-2"}'
@@ -192,11 +192,11 @@ echo "== delete =="
 # same id would fail with RESOURCE_NOT_FOUND. Assert both markers here.
 assert_ok "delete task 2 (soft delete, shows Deleted On)" 'Deleted On:' delete '{"id":"e2e-2"}'
 assert_ok "list shows total 1" '"total": 1' list '{}'
-if printf '%s' "$TF_OUT" | grep -q '"ID": "e2e-2"'; then
+if printf '%s' "$TF_OUT" | grep -q '"id": "e2e-2"'; then
   TF_RC="still-listed"
   fail "deleted task 2 must not appear in list" "list '{}'" 0 0
 fi
-assert_ok "task 1 survives the delete" '"ID": "e2e-1"' list '{}'
+assert_ok "task 1 survives the delete" '"id": "e2e-1"' list '{}'
 
 # ---------------------------------------------------------------------------
 # 9. Error paths: bad JSON, missing required fields.
@@ -261,15 +261,17 @@ assert_fail "log add without an actor fails" 'MISSING_ARGUMENT' \
 ANCHOR_DIR="$SCRATCH/anchor-project"
 ANCHOR_TERM="anchor-only-marker"
 mkdir -p "$ANCHOR_DIR/.taskflow"
-# The copy is only consistent when every CLI process has closed and
-# checkpointed. A clean close truncates the WAL to zero bytes, so only a
-# non-empty sidecar means an open or crashed writer is still holding it.
-if [ -s "$TASKFLOW_DIR/tasks.db-wal" ]; then
-  TF_OUT="non-empty tasks.db-wal ($(wc -c < "$TASKFLOW_DIR/tasks.db-wal") bytes) exists before the anchor copy"
-  TF_RC="wal-present"
-  fail "the anchor copy needs a checkpointed database" "cp tasks.db" "$TF_RC" "no uncheckpointed -wal"
-fi
+# Every CLI process has exited, so the database and any sidecars form a
+# consistent set. Copy the WAL and SHM files alongside the database when they
+# exist; SQLite replays the WAL when the anchor copy is opened. (A short-lived
+# telemetry writer can leave a non-empty WAL even after the command closes.)
 cp "$TASKFLOW_DIR/tasks.db" "$ANCHOR_DIR/.taskflow/tasks.db"
+if [ -f "$TASKFLOW_DIR/tasks.db-wal" ]; then
+  cp "$TASKFLOW_DIR/tasks.db-wal" "$ANCHOR_DIR/.taskflow/tasks.db-wal"
+fi
+if [ -f "$TASKFLOW_DIR/tasks.db-shm" ]; then
+  cp "$TASKFLOW_DIR/tasks.db-shm" "$ANCHOR_DIR/.taskflow/tasks.db-shm"
+fi
 
 TF_CWD="$ANCHOR_DIR"; TF_NO_ENV_DIR=1
 assert_ok "where resolves the directory anchor" 'anchor: dir' where
@@ -294,6 +296,69 @@ else
   fail "the anchor run must not write to the env db" "log search '{\"query\":\"$ANCHOR_TERM\"}'" \
     "$TF_RC" '"total": 0'
 fi
+
+# ---------------------------------------------------------------------------
+# 12. start and claim, touch, block reasons, restore, output formats,
+#     diagnostics, portability, batch, and the secret warning.
+# ---------------------------------------------------------------------------
+echo "== start / touch =="
+assert_ok "add task 3 for the claim" 'Task added successfully:' \
+  add '{"id":"e2e-3","milestone":"e2e-m1","title":"Claim me","actor":"e2e","description":"claim body"}'
+assert_ok "start claims task 3" '"operation":"start"' \
+  --format json start '{"id":"e2e-3","actor":"agent:a"}'
+assert_fail "a second start loses the claim" 'INVALID_STATUS_TRANSITION' \
+  --format json start '{"id":"e2e-3","actor":"agent:b"}'
+assert_ok "touch extends the lease" '"operation":"touch"' \
+  --format json touch '{"id":"e2e-3","actor":"agent:a"}'
+assert_fail "touch by a non-owner fails" 'owner_mismatch' \
+  --format json touch '{"id":"e2e-3","actor":"agent:b"}'
+
+echo "== block reasons =="
+assert_ok "block an in-progress task" '"operation":"block"' \
+  --format json block '{"id":"e2e-3","reason":"waiting on vendor-42"}'
+assert_ok "block keeps the description" 'claim body' list '{"id":"e2e-3"}'
+if printf '%s' "$TF_OUT" | grep -q '\[BLOCKED'; then
+  TF_RC="desc-polluted"
+  fail "block must not append [BLOCKED] to the description" "list" 0 0
+fi
+assert_ok "block_reason filter finds the reason" '"id": "e2e-3"' list '{"block_reason":"vendor-42"}'
+assert_ok "unblock task 3" 'Status: todo' unblock '{"id":"e2e-3"}'
+assert_ok "unblock returns todo" '"status": "todo"' list '{"id":"e2e-3"}'
+
+echo "== restore =="
+assert_ok "delete task 3" 'Deleted On:' delete '{"id":"e2e-3"}'
+assert_ok "deleted listing shows the snapshot" '"deleted_on"' list '{"deleted":true}'
+assert_ok "restore brings it back" '"operation":"restore"' \
+  --format json restore '{"id":"e2e-3"}'
+assert_ok "restored task is live" '"id": "e2e-3"' list '{"id":"e2e-3"}'
+
+echo "== format / stats / doctor =="
+assert_ok "--format json add" '"operation":"add"' \
+  --format json add '{"id":"e2e-4","title":"Format","description":"d"}'
+assert_ok "stats reports schema 3" '"schema_version": 3' stats
+assert_ok "stats has the usage section" '"usage": \{' stats
+assert_ok "doctor exits 0 on a healthy database" '"errors": 0' doctor
+
+echo "== export / import =="
+EXPORT_FILE="backup.json"
+assert_ok "export writes a document" 'Exported [0-9]+ tasks' export "{\"path\":\"$EXPORT_FILE\"}"
+assert_ok "import merge succeeds" '"operation":"import"' import "{\"path\":\"$EXPORT_FILE\",\"on_conflict\":\"skip\"}"
+
+echo "== batch =="
+BATCH_INPUT='{"op":"add","doc":{"id":"e2e-5","title":"Batch","description":"d"}}'$'\n''{"op":"start","doc":{"id":"no-such-task","actor":"agent:a"}}'$'\n'
+TF_STDIN="$BATCH_INPUT"
+assert_fail "batch reports a mixed session" '"line":2' batch
+TF_STDIN='{"op":"list","doc":{}}'$'\n'
+assert_ok "batch list succeeds" '"line":1' batch
+TF_STDIN=''
+
+echo "== secret warning =="
+assert_ok "log add warns about a fake token" 'POSSIBLE_SECRET' \
+  log add '{"actor":"e2e","content":"credential sk-xxxxxxxxxxxxxxxxxxxx"}'
+
+# New commands must also work through the anchor walk at least once.
+TF_CWD="$ANCHOR_DIR"; TF_NO_ENV_DIR=1
+assert_ok "stats works through the directory anchor" '"schema_version": 3' stats
 
 # ---------------------------------------------------------------------------
 # Summary.

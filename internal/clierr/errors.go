@@ -244,6 +244,38 @@ var validStatusAliases = map[string]bool{
 	"completed":   true,
 }
 
+// statusAliasCanonical maps each accepted alias to its canonical stored
+// status. The canonical values live in db.ValidStatuses.
+var statusAliasCanonical = map[string]string{
+	"pending":     "todo",
+	"in-progress": "in_progress",
+	"inprogress":  "in_progress",
+	"completed":   "done",
+}
+
+// InvalidParamErrorf builds an INVALID_ARGUMENT error carrying one offending
+// parameter value.
+func InvalidParamErrorf(field string, value interface{}, format string, args ...interface{}) *CLIError {
+	return &CLIError{
+		Code:          ErrInvalidArgument,
+		Message:       fmt.Sprintf(format, args...),
+		InvalidParams: map[string]interface{}{field: value},
+	}
+}
+
+// CanonicalStatus returns the canonical stored status for a canonical value or
+// an accepted alias. It reports false for anything else, including "all".
+func CanonicalStatus(status string) (string, bool) {
+	trimmed := strings.ToLower(strings.TrimSpace(status))
+	if slices.Contains(db.ValidStatuses, trimmed) {
+		return trimmed, true
+	}
+	if canonical, ok := statusAliasCanonical[trimmed]; ok {
+		return canonical, true
+	}
+	return "", false
+}
+
 // ValidateStatus checks if a status value is valid.
 func ValidateStatus(status string) error {
 	// Normalize once: both the "all" special case and the alias lookup use the

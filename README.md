@@ -1054,7 +1054,7 @@ outside TaskFlow:
 
 1. Stop every agent and shell that writes to the project.
 2. Run `taskflow export '{"path":"backup-before-prune.json"}'`.
-3. With an external SQLite tool, not shipped and not invoked by TaskFlow, run
+3. With an external `sqlite3` tool, not shipped and not invoked by TaskFlow, run
    `DELETE FROM logs WHERE created < '<RFC3339 cutoff>';` in one transaction.
 4. Run `INSERT INTO logs_fts(logs_fts) VALUES('integrity-check');` and require
    success.
