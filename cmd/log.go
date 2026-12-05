@@ -14,6 +14,12 @@ contents in the log; git already stores those.
 
 Entries are append-only: they cannot be edited or deleted.
 
+Never write secrets, credentials, tokens, or personal data to the log: it is
+plaintext in the project database.
+
+Every subcommand takes JSON as a positional argument, with -j/--json, or from
+stdin with -. add requires a document; search and tail default to {}.
+
 Categories: build, test, error, decision, note (default: note).
 The actor and content fields are required.
 
