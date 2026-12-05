@@ -37,6 +37,11 @@ func anchorKindLabel(k anchor.Kind) string {
 // report to stdout first, then (on failure) the section 6 contract to stderr
 // via the same rendering printAnchorError uses, exiting 2.
 func runWhere(cmd *cobra.Command, args []string) {
+	if jsonOutput() {
+		runWhereJSON()
+		return
+	}
+
 	// TASKFLOW_DIR override: the walk is skipped entirely; env always wins
 	// (design section 3 rule 1). where is diagnostic, so this branch keeps
 	// exit 0 with the report even when the DB file does not exist yet: the
@@ -114,6 +119,80 @@ func runWhere(cmd *cobra.Command, args []string) {
 	}
 	fmt.Fprint(os.Stderr, renderAnchorError(aerr))
 	os.Exit(2)
+}
+
+// whereOutput is the where --format json document.
+type whereOutput struct {
+	DB             string   `json:"db"`
+	AnchorKind     string   `json:"anchor_kind"`
+	AnchorPath     string   `json:"anchor_path"`
+	PointerTarget  string   `json:"pointer_target,omitempty"`
+	PointerStatus  string   `json:"pointer_status,omitempty"`
+	SearchChain    []string `json:"search_chain"`
+	DatabaseExists bool     `json:"database_exists"`
+}
+
+// runWhereJSON implements where under --format json. Anchor failures stay
+// plain text on stderr with exit 2; a successfully resolved anchor always
+// emits the document, then exits 2 when the database is missing or the pointer
+// dangles (matching the text-mode exit codes).
+func runWhereJSON() {
+	if dir := os.Getenv("TASKFLOW_DIR"); dir != "" {
+		abs, err := filepath.Abs(dir)
+		if err != nil {
+			abs = dir
+		}
+		dbPath := filepath.Join(abs, "tasks.db")
+		_, statErr := os.Stat(dbPath)
+		emitJSON(whereOutput{
+			DB:             dbPath,
+			AnchorKind:     anchorKindLabel(anchor.KindEnv),
+			AnchorPath:     abs,
+			SearchChain:    []string{},
+			DatabaseExists: statErr == nil,
+		})
+		os.Exit(0)
+	}
+
+	a, aerr := anchor.Resolve("")
+	if aerr != nil {
+		printAnchorError(aerr)
+	}
+
+	out := whereOutput{
+		DB:             a.DBPath,
+		AnchorKind:     anchorKindLabel(a.Kind),
+		AnchorPath:     a.AnchorPath,
+		SearchChain:    a.Chain,
+		DatabaseExists: true,
+	}
+	if a.Kind == anchor.KindPointer {
+		out.PointerTarget = a.PointerTarget
+		out.PointerStatus = a.PointerStatus
+	}
+	if _, serr := os.Stat(a.DBPath); serr != nil && os.IsNotExist(serr) {
+		out.DatabaseExists = false
+	}
+	if out.SearchChain == nil {
+		out.SearchChain = []string{}
+	}
+	emitJSON(out)
+
+	if a.PointerStatus == anchor.StatusDangling {
+		printAnchorError(&anchor.AnchorError{
+			Chain:       a.Chain,
+			PointerPath: filepath.Join(a.AnchorPath, ".taskflow"),
+			Reason:      anchor.ReasonDangling,
+		})
+	}
+	if !out.DatabaseExists {
+		printAnchorError(&anchor.AnchorError{
+			Chain:       a.Chain,
+			PointerPath: a.DBPath,
+			Reason:      anchor.ReasonMissingDB,
+		})
+	}
+	os.Exit(0)
 }
 
 // printChain renders the walked directories, one per line, annotating the

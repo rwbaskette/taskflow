@@ -672,8 +672,8 @@ func TestList_StatusAliasPending(t *testing.T) {
 
 	r := runCLI(t, dir, "list", `{"status":"pending"}`)
 	assertExitZero(t, r, "list with status alias 'pending'")
-	assertContains(t, r.combined, `"ID": "list-1"`, "todo tasks match the 'pending' alias")
-	assertContains(t, r.combined, `"Status": "todo"`, "matched tasks show canonical status")
+	assertContains(t, r.combined, `"id": "list-1"`, "todo tasks match the 'pending' alias")
+	assertContains(t, r.combined, `"status": "todo"`, "matched tasks show canonical status")
 }
 
 // The alias fix removed the unstorable timed-out aliases: the CLI must
@@ -695,7 +695,7 @@ func TestList_ByID(t *testing.T) {
 
 	r := runCLI(t, dir, "list", `{"id":"list-2"}`)
 	assertExitZero(t, r, "list by id")
-	assertContains(t, r.combined, `"ID": "list-2"`, "the requested task")
+	assertContains(t, r.combined, `"id": "list-2"`, "the requested task")
 	assertContains(t, r.combined, `"total": 1`, "single-task envelope total")
 	assertNotContains(t, r.combined, "list-1", "other tasks are not included")
 }

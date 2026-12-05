@@ -179,7 +179,7 @@ func (db *DB) CreateLog(entry *LogEntry) error {
 
 	var err error
 	for attempt := 0; attempt < attempts; attempt++ {
-		_, err = db.conn.Exec(query,
+		_, err = db.execWrite(query,
 			entry.ID,
 			entry.Created.Format(time.RFC3339),
 			entry.Actor,
@@ -492,7 +492,7 @@ func (db *DB) RebuildLogIndex() error {
 		return ErrNilDB
 	}
 
-	if _, err := db.conn.Exec(`INSERT INTO logs_fts(logs_fts) VALUES('rebuild')`); err != nil {
+	if _, err := db.execWrite(`INSERT INTO logs_fts(logs_fts) VALUES('rebuild')`); err != nil {
 		return fmt.Errorf("failed to rebuild log index: %w", err)
 	}
 

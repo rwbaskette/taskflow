@@ -12,8 +12,17 @@ var blockJSON string
 var blockCmd = &cobra.Command{
 	Use:   "block",
 	Short: "Block a task",
-	Long:  "Block a task by providing its ID and a reason.\n\nA blocked task cannot be worked on until it is unblocked.\nUse 'task list' to find task IDs.",
+	Long: `Block a task by providing its ID and a reason.
+
+A blocked task cannot be worked on until it is unblocked. block accepts tasks
+in 'todo' or 'in_progress' status, appends the reason to the task's block
+reasons, and clears any lease; the description is never changed. Use
+'task list' to find task IDs.
+
+Fields: id (required), reason (required, 1-500 bytes), expected_version
+(optional, integer >= 0).`,
 	Example: `  task block '{"id":"1","reason":"Waiting for API documentation"}'
+  task block '{"id":"1","reason":"Waiting for API documentation","expected_version":2}'
   echo '{"id":"abc123","reason":"Dependency not available"}' | task block -
   task block -`,
 	Args: cobra.MaximumNArgs(1),
@@ -35,11 +44,21 @@ var blockCmd = &cobra.Command{
 			fatal(clierr.MissingArgumentError("reason", "reason is required in JSON document"))
 		}
 
-		result, err := service.BlockTask(database, id, reason)
+		expectedVersion := parseExpectedVersion(doc)
+
+		result, err := service.BlockTask(database, &service.BlockTaskInput{
+			ID:              id,
+			Reason:          reason,
+			ExpectedVersion: expectedVersion,
+		})
 		if err != nil {
 			fatal(err)
 		}
 
+		if jsonOutput() {
+			emitTaskEnvelope("block", result)
+			return
+		}
 		printStatusResult("blocked", result)
 	},
 }

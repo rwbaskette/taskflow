@@ -12,22 +12,25 @@ import (
 
 // Task represents a task in the database
 type Task struct {
-	ID          string    `json:"id"`
-	Milestone   string    `json:"milestone,omitempty"`
-	Sprint      string    `json:"sprint,omitempty"`
-	Title       string    `json:"title"`
-	Description string    `json:"description,omitempty"`
-	Status      string    `json:"status"`
-	Actor       string    `json:"actor,omitempty"`
-	BlockedBy   []string  `json:"blocked_by,omitempty"`
-	Created     time.Time `json:"created"`
-	LastUpdated time.Time `json:"last_updated"`
+	ID           string     `json:"id"`
+	Milestone    string     `json:"milestone,omitempty"`
+	Sprint       string     `json:"sprint,omitempty"`
+	Title        string     `json:"title"`
+	Description  string     `json:"description,omitempty"`
+	Status       string     `json:"status"`
+	Actor        string     `json:"actor,omitempty"`
+	BlockReasons []string   `json:"block_reasons,omitempty"`
+	Created      time.Time  `json:"created"`
+	LastUpdated  time.Time  `json:"last_updated"`
+	Version      int64      `json:"version"`
+	LeaseUntil   *time.Time `json:"lease_until,omitempty"`
 }
 
 // ValidSortKeys are the canonical sort keys accepted by TaskFilter.SortBy.
 var ValidSortKeys = []string{
 	"status",
 	"milestone",
+	"sprint",
 	"created",
 	"updated",
 	"id",
@@ -41,6 +44,7 @@ var ValidSortKeys = []string{
 var sortClauses = map[string]string{
 	"status":      " ORDER BY status ASC",
 	"milestone":   " ORDER BY milestone ASC, last_updated DESC",
+	"sprint":      " ORDER BY sprint ASC",
 	"created":     " ORDER BY created DESC",
 	"updated":     " ORDER BY last_updated DESC",
 	"id":          " ORDER BY id ASC",
@@ -58,39 +62,52 @@ func sortOrder(sortBy string) string {
 	return " ORDER BY last_updated DESC"
 }
 
+// DeletedTask is a soft-deleted task snapshot: the task row plus the
+// deleted_on timestamp stamped when it moved to deleted_tasks. The snapshot
+// has no lease column, so the embedded Task.LeaseUntil is always nil.
+type DeletedTask struct {
+	Task
+	DeletedOn time.Time
+}
+
 // TaskFilter contains optional filters for listing tasks
 type TaskFilter struct {
-	Milestone string
-	Status    string
-	Actor     string
-	ID        string
-	SortBy    string
-	Limit     int
-	Offset    int
+	Milestone   string
+	Sprint      string
+	Statuses    []string // ANDed as status IN (...); empty means any
+	Actor       string
+	ID          string
+	BlockReason string   // already escaped by the service layer
+	QueryTerms  []string // already escaped, ANDed one LIKE group per term
+	SortBy      string
+	Limit       int
+	Offset      int
 }
 
 // scanTask scans one row of the standard task SELECT (id, milestone, sprint,
-// title, description, status, actor, blocked_by, created, last_updated) into a
-// Task. It unmarshals blocked_by (SQL NULL or empty means no blockers) and
-// parses created/last_updated as RFC3339. The DB always writes those
-// timestamps in RFC3339, so a parse failure means corrupt data and is
-// propagated.
+// title, description, status, actor, block_reasons, created, last_updated,
+// version, lease_until) into a Task. It unmarshals block_reasons (SQL NULL or
+// empty means no reasons) and parses created/last_updated/lease_until as
+// RFC3339. The DB always writes those timestamps in RFC3339, so a parse
+// failure means corrupt data and is propagated.
 func scanTask(scan interface{ Scan(dest ...any) error }) (Task, error) {
 	var t Task
 	var createdStr string
 	var lastUpdatedStr string
-	var blockedByStr *string
+	var blockReasonsStr *string
+	var leaseUntilStr *string
 
 	if err := scan.Scan(
 		&t.ID, &t.Milestone, &t.Sprint, &t.Title, &t.Description,
-		&t.Status, &t.Actor, &blockedByStr, &createdStr, &lastUpdatedStr,
+		&t.Status, &t.Actor, &blockReasonsStr, &createdStr, &lastUpdatedStr,
+		&t.Version, &leaseUntilStr,
 	); err != nil {
 		return Task{}, err
 	}
 
-	if blockedByStr != nil && *blockedByStr != "" {
-		if err := json.Unmarshal([]byte(*blockedByStr), &t.BlockedBy); err != nil {
-			return Task{}, fmt.Errorf("parse blocked_by: %w", err)
+	if blockReasonsStr != nil && *blockReasonsStr != "" {
+		if err := json.Unmarshal([]byte(*blockReasonsStr), &t.BlockReasons); err != nil {
+			return Task{}, fmt.Errorf("parse block_reasons: %w", err)
 		}
 	}
 
@@ -105,7 +122,60 @@ func scanTask(scan interface{ Scan(dest ...any) error }) (Task, error) {
 		return Task{}, fmt.Errorf("parse last_updated: %w", err)
 	}
 
+	if leaseUntilStr != nil && *leaseUntilStr != "" {
+		leaseUntil, lerr := time.Parse(time.RFC3339, *leaseUntilStr)
+		if lerr != nil {
+			return Task{}, fmt.Errorf("parse lease_until: %w", lerr)
+		}
+		t.LeaseUntil = &leaseUntil
+	}
+
 	return t, nil
+}
+
+// scanDeletedTask scans one row of the standard deleted-task SELECT (id,
+// milestone, sprint, title, description, status, actor, block_reasons, created,
+// last_updated, version, deleted_on) into a DeletedTask. It uses the same
+// block_reasons JSON decoding as scanTask and parses deleted_on as RFC3339.
+// deleted_tasks has no lease column, so LeaseUntil stays nil.
+func scanDeletedTask(scan interface{ Scan(dest ...any) error }) (DeletedTask, error) {
+	var d DeletedTask
+	var createdStr string
+	var lastUpdatedStr string
+	var deletedOnStr string
+	var blockReasonsStr *string
+
+	if err := scan.Scan(
+		&d.ID, &d.Milestone, &d.Sprint, &d.Title, &d.Description,
+		&d.Status, &d.Actor, &blockReasonsStr, &createdStr, &lastUpdatedStr,
+		&d.Version, &deletedOnStr,
+	); err != nil {
+		return DeletedTask{}, err
+	}
+
+	if blockReasonsStr != nil && *blockReasonsStr != "" {
+		if err := json.Unmarshal([]byte(*blockReasonsStr), &d.BlockReasons); err != nil {
+			return DeletedTask{}, fmt.Errorf("parse block_reasons: %w", err)
+		}
+	}
+
+	var err error
+	d.Created, err = time.Parse(time.RFC3339, createdStr)
+	if err != nil {
+		return DeletedTask{}, fmt.Errorf("parse created: %w", err)
+	}
+
+	d.LastUpdated, err = time.Parse(time.RFC3339, lastUpdatedStr)
+	if err != nil {
+		return DeletedTask{}, fmt.Errorf("parse last_updated: %w", err)
+	}
+
+	d.DeletedOn, err = time.Parse(time.RFC3339, deletedOnStr)
+	if err != nil {
+		return DeletedTask{}, fmt.Errorf("parse deleted_on: %w", err)
+	}
+
+	return d, nil
 }
 
 // ValidStatuses are the canonical status values stored in the database.
@@ -151,14 +221,14 @@ func (db *DB) CreateTask(t *Task) error {
 		t.LastUpdated = time.Now().UTC()
 	}
 
-	blockedByJSON, _ := json.Marshal(t.BlockedBy)
+	blockReasonsJSON, _ := json.Marshal(t.BlockReasons)
 
 	query := `
-		INSERT INTO tasks (id, milestone, sprint, title, description, status, actor, blocked_by, created, last_updated)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		INSERT INTO tasks (id, milestone, sprint, title, description, status, actor, block_reasons, created, last_updated, version, lease_until)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, NULL)
 	`
 
-	_, err := db.conn.Exec(query,
+	_, err := db.execWrite(query,
 		t.ID,
 		t.Milestone,
 		t.Sprint,
@@ -166,7 +236,7 @@ func (db *DB) CreateTask(t *Task) error {
 		t.Description,
 		t.Status,
 		t.Actor,
-		string(blockedByJSON),
+		string(blockReasonsJSON),
 		t.Created.Format(time.RFC3339),
 		t.LastUpdated.Format(time.RFC3339),
 	)
@@ -176,6 +246,9 @@ func (db *DB) CreateTask(t *Task) error {
 		}
 		return fmt.Errorf("failed to create task: %w", err)
 	}
+
+	t.Version = 0
+	t.LeaseUntil = nil
 
 	return nil
 }
@@ -191,7 +264,7 @@ func (db *DB) ReadTask(id string) (*Task, error) {
 	}
 
 	query := `
-		SELECT id, milestone, sprint, title, description, status, actor, blocked_by, created, last_updated
+		SELECT id, milestone, sprint, title, description, status, actor, block_reasons, created, last_updated, version, lease_until
 		FROM tasks
 		WHERE id = ?
 	`
@@ -207,8 +280,10 @@ func (db *DB) ReadTask(id string) (*Task, error) {
 	return &t, nil
 }
 
-// UpdateTask updates an existing task
-func (db *DB) UpdateTask(t *Task) error {
+// UpdateTask updates an existing task and bumps its version. When
+// expectedVersion is non-nil the write is conditional on the stored version
+// still matching it; a stale expectation returns *VersionConflictError.
+func (db *DB) UpdateTask(t *Task, expectedVersion *int64) error {
 	if db == nil || db.conn == nil {
 		return ErrNilDB
 	}
@@ -220,24 +295,39 @@ func (db *DB) UpdateTask(t *Task) error {
 	// Always update LastUpdated to current time
 	t.LastUpdated = time.Now().UTC()
 
-	blockedByJSON, _ := json.Marshal(t.BlockedBy)
+	blockReasonsJSON, _ := json.Marshal(t.BlockReasons)
+
+	// A lease survives only while the task stays in_progress. Every other
+	// resulting status clears it, and an in_progress row without a stored
+	// lease stays unleased (update never creates a lease).
+	var leaseArg any
+	if t.Status == "in_progress" && t.LeaseUntil != nil {
+		leaseArg = formatLeaseTime(*t.LeaseUntil)
+	}
 
 	query := `
 		UPDATE tasks
-		SET milestone = ?, title = ?, description = ?, status = ?, actor = ?, blocked_by = ?, last_updated = ?
+		SET milestone = ?, sprint = ?, title = ?, description = ?, status = ?, actor = ?, block_reasons = ?, lease_until = ?, last_updated = ?, version = version + 1
 		WHERE id = ?
 	`
-
-	result, err := db.conn.Exec(query,
+	args := []any{
 		t.Milestone,
+		t.Sprint,
 		t.Title,
 		t.Description,
 		t.Status,
 		t.Actor,
-		string(blockedByJSON),
+		string(blockReasonsJSON),
+		leaseArg,
 		t.LastUpdated.Format(time.RFC3339),
 		t.ID,
-	)
+	}
+	if expectedVersion != nil {
+		query += " AND version = ?"
+		args = append(args, *expectedVersion)
+	}
+
+	result, err := db.execWrite(query, args...)
 	if err != nil {
 		return fmt.Errorf("failed to update task: %w", err)
 	}
@@ -247,17 +337,29 @@ func (db *DB) UpdateTask(t *Task) error {
 		return fmt.Errorf("failed to get rows affected: %w", err)
 	}
 	if rowsAffected == 0 {
-		return &TaskNotFoundError{ID: t.ID}
+		if expectedVersion == nil {
+			return &TaskNotFoundError{ID: t.ID}
+		}
+		current, readErr := db.ReadTask(t.ID)
+		if readErr != nil {
+			return readErr // *TaskNotFoundError
+		}
+		return &VersionConflictError{ID: t.ID, Expected: *expectedVersion, Current: current.Version}
+	}
+
+	t.Version++
+	if t.Status != "in_progress" {
+		t.LeaseUntil = nil
 	}
 
 	return nil
 }
 
 // SoftDeleteTask moves a task to the deleted_tasks table with a deleted_on
-// timestamp. A single INSERT..SELECT copies the row verbatim (including
-// blocked_by) and stamps deleted_on, so no pre-read scan or parse is needed.
-// It returns the deleted_on value it stored, so callers display exactly the
-// timestamp that was persisted instead of guessing their own.
+// timestamp. One transaction copies the row verbatim (including block_reasons
+// and the stored version) and stamps deleted_on, so no pre-read scan or parse
+// is needed. It returns the deleted_on value it stored, so callers display
+// exactly the timestamp that was persisted instead of guessing their own.
 func (db *DB) SoftDeleteTask(id string) (time.Time, error) {
 	if db == nil || db.conn == nil {
 		return time.Time{}, ErrNilDB
@@ -267,43 +369,177 @@ func (db *DB) SoftDeleteTask(id string) (time.Time, error) {
 		return time.Time{}, ErrInvalidID
 	}
 
-	tx, err := db.conn.Begin()
-	if err != nil {
-		return time.Time{}, fmt.Errorf("failed to begin transaction: %w", err)
-	}
-	defer tx.Rollback()
-
 	deletedOn := time.Now().UTC()
-	insertQuery := `
-		INSERT OR REPLACE INTO deleted_tasks (id, milestone, sprint, title, description, status, actor, blocked_by, created, last_updated, deleted_on)
-		SELECT id, milestone, sprint, title, description, status, actor, blocked_by, created, last_updated, ?
-		FROM tasks WHERE id = ?
-	`
-	result, err := tx.Exec(insertQuery, deletedOn.Format(time.RFC3339), id)
+	err := db.withWriteTx(func(tx *sql.Tx) error {
+		insertQuery := `
+			INSERT OR REPLACE INTO deleted_tasks (id, milestone, sprint, title, description, status, actor, block_reasons, created, last_updated, version, deleted_on)
+			SELECT id, milestone, sprint, title, description, status, actor, block_reasons, created, last_updated, version, ?
+			FROM tasks WHERE id = ?
+		`
+		result, err := tx.Exec(insertQuery, deletedOn.Format(time.RFC3339), id)
+		if err != nil {
+			return fmt.Errorf("failed to insert into deleted_tasks: %w", err)
+		}
+
+		// RowsAffected == 0 means the SELECT matched no row, i.e. the task
+		// does not exist.
+		rowsAffected, err := result.RowsAffected()
+		if err != nil {
+			return fmt.Errorf("failed to get rows affected: %w", err)
+		}
+		if rowsAffected == 0 {
+			return &TaskNotFoundError{ID: id}
+		}
+
+		if _, err := tx.Exec(`DELETE FROM tasks WHERE id = ?`, id); err != nil {
+			return fmt.Errorf("failed to delete from tasks: %w", err)
+		}
+		return nil
+	})
 	if err != nil {
-		return time.Time{}, fmt.Errorf("failed to insert into deleted_tasks: %w", err)
-	}
-
-	// RowsAffected == 0 means the SELECT matched no row, i.e. the task
-	// does not exist.
-	rowsAffected, err := result.RowsAffected()
-	if err != nil {
-		return time.Time{}, fmt.Errorf("failed to get rows affected: %w", err)
-	}
-	if rowsAffected == 0 {
-		return time.Time{}, &TaskNotFoundError{ID: id}
-	}
-
-	deleteQuery := `DELETE FROM tasks WHERE id = ?`
-	if _, err := tx.Exec(deleteQuery, id); err != nil {
-		return time.Time{}, fmt.Errorf("failed to delete from tasks: %w", err)
-	}
-
-	if err := tx.Commit(); err != nil {
-		return time.Time{}, fmt.Errorf("failed to commit transaction: %w", err)
+		return time.Time{}, err
 	}
 
 	return deletedOn, nil
+}
+
+// RestoreTask moves a soft-deleted task back into tasks in one transaction
+// (SPEC 8.11). It selects the deleted_tasks row, refuses to run when a live row
+// already uses the ID (*RestoreConflictError, reason "id_in_use"), inserts the
+// snapshot with lease_until NULL, status normalized from 'in_progress' to
+// 'todo', last_updated stamped with the current UTC second, and version bumped
+// by one, then deletes the snapshot and returns the restored row. A
+// unique-constraint failure at the INSERT maps to the same id_in_use conflict
+// (defense in depth against a concurrent add).
+func (db *DB) RestoreTask(id string) (*Task, error) {
+	if db == nil || db.conn == nil {
+		return nil, ErrNilDB
+	}
+
+	if strings.TrimSpace(id) == "" {
+		return nil, ErrInvalidID
+	}
+
+	now := time.Now().UTC().Truncate(time.Second)
+	nowStr := now.Format(time.RFC3339)
+
+	var restored Task
+	err := db.withWriteTx(func(tx *sql.Tx) error {
+		selectQuery := `
+			SELECT id, milestone, sprint, title, description, status, actor, block_reasons, created, last_updated, version, deleted_on
+			FROM deleted_tasks
+			WHERE id = ?
+		`
+		if _, err := scanDeletedTask(tx.QueryRow(selectQuery, id)); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return &TaskNotFoundError{ID: id}
+			}
+			return fmt.Errorf("failed to read deleted task: %w", err)
+		}
+
+		var exists int
+		liveErr := tx.QueryRow(`SELECT 1 FROM tasks WHERE id = ?`, id).Scan(&exists)
+		if liveErr == nil {
+			return &RestoreConflictError{ID: id, Reason: "id_in_use"}
+		}
+		if !errors.Is(liveErr, sql.ErrNoRows) {
+			return fmt.Errorf("failed to check for a live task: %w", liveErr)
+		}
+
+		insertQuery := `
+			INSERT INTO tasks (id, milestone, sprint, title, description, status, actor, block_reasons, created, last_updated, version, lease_until)
+			SELECT id, milestone, sprint, title, description,
+			       CASE WHEN status = 'in_progress' THEN 'todo' ELSE status END,
+			       actor, block_reasons, created, ?, version + 1, NULL
+			FROM deleted_tasks
+			WHERE id = ?
+		`
+		if _, err := tx.Exec(insertQuery, nowStr, id); err != nil {
+			if strings.Contains(err.Error(), "UNIQUE constraint failed") {
+				return &RestoreConflictError{ID: id, Reason: "id_in_use"}
+			}
+			return fmt.Errorf("failed to restore task: %w", err)
+		}
+
+		if _, err := tx.Exec(`DELETE FROM deleted_tasks WHERE id = ?`, id); err != nil {
+			return fmt.Errorf("failed to delete restored snapshot: %w", err)
+		}
+
+		readQuery := `
+			SELECT id, milestone, sprint, title, description, status, actor, block_reasons, created, last_updated, version, lease_until
+			FROM tasks
+			WHERE id = ?
+		`
+		task, err := scanTask(tx.QueryRow(readQuery, id))
+		if err != nil {
+			return fmt.Errorf("failed to read restored task: %w", err)
+		}
+		restored = task
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	return &restored, nil
+}
+
+// ListDeletedTasks retrieves soft-deleted task snapshots with the shared task
+// filters (milestone, sprint, status, actor, id, block_reason). SortBy is
+// ignored: the fixed order is deleted_on DESC, id ASC, so the newest deletion
+// comes first. Limit and Offset behave exactly like ListTasks.
+func (db *DB) ListDeletedTasks(filter TaskFilter) ([]DeletedTask, error) {
+	if db == nil || db.conn == nil {
+		return nil, ErrNilDB
+	}
+
+	query := "SELECT id, milestone, sprint, title, description, status, actor, block_reasons, created, last_updated, version, deleted_on FROM deleted_tasks WHERE 1=1"
+	where, args := buildTaskWhere(filter)
+	query += where
+	query += " ORDER BY deleted_on DESC, id ASC"
+	query, args = applyPagination(query, args, filter.Limit, filter.Offset)
+
+	rows, err := db.conn.Query(query, args...)
+	if err != nil {
+		return nil, fmt.Errorf("failed to list deleted tasks: %w", err)
+	}
+	defer rows.Close()
+
+	deleted := make([]DeletedTask, 0)
+	for rows.Next() {
+		d, err := scanDeletedTask(rows)
+		if err != nil {
+			return nil, fmt.Errorf("failed to scan deleted task: %w", err)
+		}
+		deleted = append(deleted, d)
+	}
+
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("error iterating deleted tasks: %w", err)
+	}
+
+	return deleted, nil
+}
+
+// CountDeletedTasks returns the total number of soft-deleted snapshots matching
+// the given filter, ignoring Limit, Offset, and SortBy. It mirrors CountTasks
+// for the deleted branch of list.
+func (db *DB) CountDeletedTasks(filter TaskFilter) (int, error) {
+	if db == nil || db.conn == nil {
+		return 0, ErrNilDB
+	}
+
+	query := "SELECT COUNT(*) FROM deleted_tasks WHERE 1=1"
+	where, args := buildTaskWhere(filter)
+	query += where
+
+	var count int
+	err := db.conn.QueryRow(query, args...).Scan(&count)
+	if err != nil {
+		return 0, fmt.Errorf("failed to count deleted tasks: %w", err)
+	}
+
+	return count, nil
 }
 
 // buildTaskWhere builds the " AND ..." WHERE suffix and query args shared by
@@ -317,9 +553,17 @@ func buildTaskWhere(filter TaskFilter) (string, []interface{}) {
 		args = append(args, filter.Milestone)
 	}
 
-	if filter.Status != "" {
-		where += " AND status = ?"
-		args = append(args, filter.Status)
+	if filter.Sprint != "" {
+		where += " AND sprint = ?"
+		args = append(args, filter.Sprint)
+	}
+
+	if len(filter.Statuses) > 0 {
+		placeholders := strings.TrimSuffix(strings.Repeat("?,", len(filter.Statuses)), ",")
+		where += " AND status IN (" + placeholders + ")"
+		for _, status := range filter.Statuses {
+			args = append(args, status)
+		}
 	}
 
 	if filter.Actor != "" {
@@ -332,7 +576,46 @@ func buildTaskWhere(filter TaskFilter) (string, []interface{}) {
 		args = append(args, filter.ID)
 	}
 
+	// block_reason is appended last, after every other filter, so argument
+	// binding stays deterministic. The caller already escaped '%', '_', and
+	// '\'; the value is a substring match on the stored JSON text.
+	if filter.BlockReason != "" {
+		where += ` AND block_reasons LIKE ? ESCAPE '\'`
+		args = append(args, "%"+filter.BlockReason+"%")
+	}
+
+	// One escaped LIKE group per query term, joined with AND, so a multi-term
+	// query matches only rows that contain every term.
+	for _, term := range filter.QueryTerms {
+		where += ` AND (title LIKE ? ESCAPE '\' OR description LIKE ? ESCAPE '\' OR id LIKE ? ESCAPE '\')`
+		pattern := "%" + term + "%"
+		args = append(args, pattern, pattern, pattern)
+	}
+
 	return where, args
+}
+
+// applyPagination appends the LIMIT/OFFSET suffix shared by the task and
+// deleted-task listings. SQLite requires LIMIT when using OFFSET, so an offset
+// without a limit falls back to 10000 rows. A zero limit with a zero offset
+// means "no LIMIT".
+func applyPagination(query string, args []interface{}, limit, offset int) (string, []interface{}) {
+	if offset > 0 {
+		if limit > 0 {
+			query += " LIMIT ?"
+			args = append(args, limit)
+		} else {
+			// Use a large default limit when only offset is specified
+			query += " LIMIT ?"
+			args = append(args, 10000)
+		}
+		query += " OFFSET ?"
+		args = append(args, offset)
+	} else if limit > 0 {
+		query += " LIMIT ?"
+		args = append(args, limit)
+	}
+	return query, args
 }
 
 // ListTasks retrieves tasks with optional filters
@@ -342,7 +625,7 @@ func (db *DB) ListTasks(filter TaskFilter) ([]Task, error) {
 	}
 
 	// Build query with filters
-	query := "SELECT id, milestone, sprint, title, description, status, actor, blocked_by, created, last_updated FROM tasks WHERE 1=1"
+	query := "SELECT id, milestone, sprint, title, description, status, actor, block_reasons, created, last_updated, version, lease_until FROM tasks WHERE 1=1"
 	where, args := buildTaskWhere(filter)
 	query += where
 
@@ -351,22 +634,7 @@ func (db *DB) ListTasks(filter TaskFilter) ([]Task, error) {
 	query += orderBy
 
 	// Apply pagination
-	// SQLite requires LIMIT when using OFFSET
-	if filter.Offset > 0 {
-		if filter.Limit > 0 {
-			query += " LIMIT ?"
-			args = append(args, filter.Limit)
-		} else {
-			// Use a large default limit when only offset is specified
-			query += " LIMIT ?"
-			args = append(args, 10000)
-		}
-		query += " OFFSET ?"
-		args = append(args, filter.Offset)
-	} else if filter.Limit > 0 {
-		query += " LIMIT ?"
-		args = append(args, filter.Limit)
-	}
+	query, args = applyPagination(query, args, filter.Limit, filter.Offset)
 
 	rows, err := db.conn.Query(query, args...)
 	if err != nil {
@@ -419,18 +687,19 @@ func (db *DB) CountTasks(filter TaskFilter) (int, error) {
 	return count, nil
 }
 
-// UnblockTask transitions a task from 'blocked' to 'todo' status in a single
-// atomic database operation. The WHERE clause includes a status = 'blocked'
-// guard to prevent unauthorized status transitions. The blocked_by field is
-// set to SQL NULL and last_updated is stamped with the current UTC time. If a
-// non-empty newDescription is provided, it overwrites the existing
-// description; otherwise the description is preserved unchanged.
+// UnblockTask transitions a task from 'blocked' to 'todo' in one guarded
+// UPDATE. The WHERE clause keeps the status = 'blocked' guard and adds the
+// version guard when expectedVersion is supplied (SPEC 8.9). block_reasons and
+// lease_until are cleared, actor is preserved, the version is bumped, and
+// last_updated is stamped with the current UTC time. A non-empty
+// newDescription overwrites the description; an empty value preserves it
+// through COALESCE(NULL, description).
 //
-// On success it returns the freshly read task, so callers see the true stored
-// state (including the real last_updated timestamp). If the task does not
-// exist it returns *TaskNotFoundError; if it exists but is not in 'blocked'
-// status it returns *TaskNotBlockedError.
-func (db *DB) UnblockTask(id string, newDescription string) (*Task, error) {
+// On 0 rows the row is re-read: a missing row returns *TaskNotFoundError, a
+// stored status other than 'blocked' returns *TaskNotBlockedError, and a
+// stale expected version returns *VersionConflictError. On success the
+// freshly read row is returned.
+func (db *DB) UnblockTask(id, newDescription string, expectedVersion *int64) (*Task, error) {
 	if db == nil || db.conn == nil {
 		return nil, ErrNilDB
 	}
@@ -439,24 +708,32 @@ func (db *DB) UnblockTask(id string, newDescription string) (*Task, error) {
 		return nil, ErrInvalidID
 	}
 
-	// Build the SET clause: include description only when a new value is given.
-	set := "last_updated = ?"
-	args := []interface{}{time.Now().UTC().Format(time.RFC3339)}
+	// An empty description binds an untyped nil so COALESCE keeps the stored
+	// text. The same untyped value is bound twice for the version guard; a
+	// typed nil *int64 would bind a pointer, not SQL NULL.
+	var descriptionArg any
 	if newDescription != "" {
-		set = "description = ?, " + set
-		args = append([]interface{}{newDescription}, args...)
+		descriptionArg = newDescription
+	}
+	var expectedVersionArg any
+	if expectedVersion != nil {
+		expectedVersionArg = *expectedVersion
 	}
 
 	query := `
 		UPDATE tasks
 		SET status = 'todo',
-		    blocked_by = NULL,
-		    ` + set + `
-		WHERE id = ? AND status = 'blocked'
+		    block_reasons = NULL,
+		    lease_until = NULL,
+		    description = COALESCE(?, description),
+		    last_updated = ?,
+		    version = version + 1
+		WHERE id = ?
+		  AND status = 'blocked'
+		  AND (? IS NULL OR version = ?)
 	`
-	args = append(args, id)
 
-	result, err := db.conn.Exec(query, args...)
+	result, err := db.execWrite(query, descriptionArg, formatLeaseTime(time.Now().UTC()), id, expectedVersionArg, expectedVersionArg)
 	if err != nil {
 		return nil, fmt.Errorf("failed to unblock task: %w", err)
 	}
@@ -466,72 +743,100 @@ func (db *DB) UnblockTask(id string, newDescription string) (*Task, error) {
 		return nil, fmt.Errorf("failed to get rows affected: %w", err)
 	}
 	if rowsAffected == 0 {
-		// Either the task doesn't exist or it is not in 'blocked' status.
-		// ReadTask distinguishes the two cases.
-		task, err := db.ReadTask(id)
-		if err != nil {
-			return nil, err // *TaskNotFoundError
+		task, readErr := db.ReadTask(id)
+		if readErr != nil {
+			return nil, readErr // *TaskNotFoundError when the row is gone
 		}
-		return nil, &TaskNotBlockedError{ID: id, Status: task.Status}
+		if task.Status != "blocked" {
+			return nil, &TaskNotBlockedError{ID: task.ID, Status: task.Status}
+		}
+		if expectedVersion != nil && task.Version != *expectedVersion {
+			return nil, &VersionConflictError{
+				ID:       task.ID,
+				Expected: *expectedVersion,
+				Current:  task.Version,
+			}
+		}
+		// The row vanished or changed between the UPDATE and the re-read.
+		return nil, fmt.Errorf("failed to unblock task %q: no rows affected", id)
 	}
 
 	return db.ReadTask(id)
 }
 
-// ResetTaskResult pairs a reset task (in its new stored 'todo' state) with its
-// previous LastUpdated timestamp before the reset, so callers can report when
-// the task originally entered in_progress.
+// ResetTaskResult pairs a reset task (in its new stored 'todo' state) with the
+// stored values from before the reset, so callers can report when the task
+// originally entered in_progress and who owned it.
 type ResetTaskResult struct {
 	Task
 	PreviousLastUpdated time.Time
+	PreviousVersion     int64
+	PreviousOwner       string
+	PreviousStatus      string
 }
 
-// ResetTimedOutTasks atomically transitions in-progress tasks whose
-// last_updated timestamp is older than cutoff back to 'todo' status. Each
-// UPDATE guards on both status = 'in_progress' and the observed last_updated
-// value so a task completed or updated concurrently cannot be clobbered.
-func (db *DB) ResetTimedOutTasks(cutoff time.Time) ([]ResetTaskResult, error) {
+// ResetTimedOutTasks transitions in-progress tasks back to 'todo'. A leased
+// task is reset when its lease is expired (lease_until <= now); an unleased
+// task is reset only when last_updated is older than unleasedCutoff, so the
+// caller's minutes value never shortens a live lease. Each UPDATE guards on
+// status = 'in_progress' and the version observed in the candidate scan, so a
+// concurrent write wins and the task is skipped without an error. A reset
+// clears lease_until, keeps actor (reportable as PreviousOwner), and bumps
+// version.
+func (db *DB) ResetTimedOutTasks(now, unleasedCutoff time.Time) ([]ResetTaskResult, error) {
 	if db == nil || db.conn == nil {
 		return nil, ErrNilDB
 	}
 
-	candidates, err := db.ListTasks(TaskFilter{Status: "in_progress"})
+	// Limit: 0 records intent: the reaper must never inherit the list default
+	// of 20.
+	candidates, err := db.ListTasks(TaskFilter{Statuses: []string{"in_progress"}, Limit: 0})
 	if err != nil {
 		return nil, err
 	}
 
-	now := time.Now().UTC().Truncate(time.Second)
+	now = now.UTC().Truncate(time.Second)
 	nowStr := now.Format(time.RFC3339)
 	results := make([]ResetTaskResult, 0, len(candidates))
 
 	for _, task := range candidates {
-		if !task.LastUpdated.Before(cutoff) {
+		reset := false
+		if task.LeaseUntil != nil {
+			reset = !task.LeaseUntil.After(now)
+		} else {
+			reset = task.LastUpdated.Before(unleasedCutoff)
+		}
+		if !reset {
 			continue
 		}
-		prev := task.LastUpdated
-		prevStr := prev.Format(time.RFC3339)
 
-		res, err := db.conn.Exec(
-			`UPDATE tasks SET status = 'todo', last_updated = ? WHERE id = ? AND status = 'in_progress' AND last_updated = ?`,
-			nowStr, task.ID, prevStr,
+		prev := task
+		res, err := db.execWrite(
+			`UPDATE tasks SET status = 'todo', lease_until = NULL, last_updated = ?, version = version + 1 WHERE id = ? AND status = 'in_progress' AND version = ?`,
+			nowStr, prev.ID, prev.Version,
 		)
 		if err != nil {
-			return nil, fmt.Errorf("failed to reset timed-out task %q: %w", task.ID, err)
+			return nil, fmt.Errorf("failed to reset timed-out task %q: %w", prev.ID, err)
 		}
 		affected, err := res.RowsAffected()
 		if err != nil {
-			return nil, fmt.Errorf("failed to get rows affected for %q: %w", task.ID, err)
+			return nil, fmt.Errorf("failed to get rows affected for %q: %w", prev.ID, err)
 		}
 		if affected == 0 {
-			// Task was completed, modified, or deleted concurrently; skip safely.
+			// A concurrent write won; skip safely.
 			continue
 		}
 
 		task.Status = "todo"
+		task.LeaseUntil = nil
 		task.LastUpdated = now
+		task.Version = prev.Version + 1
 		results = append(results, ResetTaskResult{
 			Task:                task,
-			PreviousLastUpdated: prev,
+			PreviousLastUpdated: prev.LastUpdated,
+			PreviousVersion:     prev.Version,
+			PreviousOwner:       prev.Actor,
+			PreviousStatus:      prev.Status,
 		})
 	}
 

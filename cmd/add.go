@@ -4,7 +4,6 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/rwbaskette/taskflow/internal/clierr"
-	"github.com/rwbaskette/taskflow/internal/db"
 	"github.com/rwbaskette/taskflow/internal/service"
 )
 
@@ -29,33 +28,31 @@ var addCmd = &cobra.Command{
 			fatal(err)
 		}
 		milestone, _ := service.GetStringFieldTrim(doc, "milestone")
+		sprint, _ := service.GetStringFieldTrim(doc, "sprint")
 		title, _ := service.GetStringFieldTrim(doc, "title")
 		description, _ := service.GetStringFieldTrim(doc, "description")
 		actor, _ := service.GetStringFieldTrim(doc, "actor")
 
-		if err := clierr.ValidateMilestone(milestone); err != nil {
+		if err := clierr.ValidateSprint(sprint); err != nil {
 			fatal(err)
-		}
-		if err := clierr.ValidateTitle(title); err != nil {
-			fatal(err)
-		}
-		if description == "" {
-			fatal(clierr.MissingArgumentError("description", "description is required in JSON document"))
 		}
 
-		task := &db.Task{
+		task, err := service.AddTask(database, &service.AddTaskInput{
 			ID:          id,
 			Milestone:   milestone,
+			Sprint:      sprint,
 			Title:       title,
 			Description: description,
-			Status:      "todo",
 			Actor:       actor,
-		}
-
-		if err := database.CreateTask(task); err != nil {
+		})
+		if err != nil {
 			fatal(err)
 		}
 
+		if jsonOutput() {
+			emitTaskEnvelope("add", task)
+			return
+		}
 		printTaskResult("added", task)
 	},
 }

@@ -41,3 +41,6 @@ tmp/
 !AGENTS.md
 
 taskflow
+
+# Release docs are real project documentation.
+!CHANGELOG.md

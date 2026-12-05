@@ -2,15 +2,11 @@ package cmd
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
-	"slices"
-	"strings"
 
 	"github.com/spf13/cobra"
 
 	"github.com/rwbaskette/taskflow/internal/clierr"
-	"github.com/rwbaskette/taskflow/internal/db"
 	"github.com/rwbaskette/taskflow/internal/service"
 )
 
@@ -19,127 +15,134 @@ var listJSON string
 var listCmd = &cobra.Command{
 	Use:   "list",
 	Short: "List all tasks",
-	Long:  "List all tasks with optional filters.\n\nYou can filter by milestone, status, or actor to find specific tasks.",
+	Long:  "List all tasks with optional filters.\n\nYou can filter by milestone, status, actor, or block reason to find specific tasks.",
 	Example: `  task list '{}'
   task list '{"milestone":"sprint-1"}'
   task list '{"status":"todo","actor":"john"}'
+  task list '{"block_reason":"waiting on API"}'
   task list '{"sort_by":"status"}'
   task list '{"limit":10,"offset":0}'
+  task list '{"deleted":true}'
   task list '{"id":"task-123"}'`,
 	Args: cobra.MaximumNArgs(1),
 	Run: func(cmd *cobra.Command, args []string) {
 		doc := jsonDoc(listJSON, args, "{}")
 
+		deleted := false
+		if raw, exists := doc["deleted"]; exists {
+			value, ok := service.GetBoolField(doc, "deleted")
+			if !ok {
+				fatal(&clierr.CLIError{
+					Code:          clierr.ErrInvalidArgument,
+					Message:       "The 'deleted' parameter must be a boolean.",
+					InvalidParams: map[string]interface{}{"deleted": raw},
+				})
+			}
+			deleted = value
+		}
+
 		listFilterMilestone, _ := service.GetStringFieldTrim(doc, "milestone")
-		listFilterStatus, _ := service.GetStringFieldTrim(doc, "status")
 		listFilterActor, _ := service.GetStringFieldTrim(doc, "actor")
 		listFilterID, _ := service.GetStringFieldTrim(doc, "id")
+		listFilterSprint, _ := service.GetStringFieldTrim(doc, "sprint")
+		listFilterQuery, _ := service.GetStringFieldTrim(doc, "query")
 		listSortBy, _ := service.GetStringFieldTrim(doc, "sort_by")
 
-		// listFilterStatus is trimmed by GetStringFieldTrim; any case of "all"
-		// means every status. Other values are validated and canonicalized.
-		listStatusFilter := listFilterStatus
-		if strings.EqualFold(listStatusFilter, "all") {
-			listStatusFilter = ""
-		} else if listStatusFilter != "" {
-			listStatusFilter = normalizeStatus(listFilterStatus)
-		}
-		if err := clierr.ValidateMilestone(listFilterMilestone); err != nil {
-			fatal(err)
-		}
-		if err := clierr.ValidateActor(listFilterActor); err != nil {
-			fatal(err)
-		}
-
-		if listSortBy != "" {
-			if !slices.Contains(db.ValidSortKeys, listSortBy) {
-				fatal(clierr.ValidationError("sort-by",
-					fmt.Sprintf("'%s' is not valid", listSortBy),
-					fmt.Sprintf("Valid sort values: %s", strings.Join(db.ValidSortKeys, ", "))))
+		// status accepts a single string or an array of strings. A nil slice
+		// means "no status filter"; an explicit empty array is a non-nil empty
+		// slice and is rejected by the service. Aliases, "all", the cap, and
+		// duplicates are handled by service.ListTasks.
+		var listStatuses []string
+		if raw, exists := doc["status"]; exists {
+			switch value := raw.(type) {
+			case string:
+				listStatuses = []string{value}
+			case []interface{}:
+				statuses := make([]string, 0, len(value))
+				for _, elem := range value {
+					str, ok := elem.(string)
+					if !ok {
+						fatal(&clierr.CLIError{
+							Code:          clierr.ErrInvalidArgument,
+							Message:       "The 'status' parameter must be a string or an array of strings.",
+							InvalidParams: map[string]interface{}{"status": raw},
+						})
+					}
+					statuses = append(statuses, str)
+				}
+				listStatuses = statuses
+			default:
+				fatal(&clierr.CLIError{
+					Code:          clierr.ErrInvalidArgument,
+					Message:       "The 'status' parameter must be a string or an array of strings.",
+					InvalidParams: map[string]interface{}{"status": raw},
+				})
 			}
 		}
 
-		if listFilterID != "" {
-			if err := clierr.ValidateID(listFilterID); err != nil {
-				fatal(err)
+		limit := service.DefaultListLimit
+		if raw, exists := doc["limit"]; exists {
+			value, ok := service.GetIntField(doc, "limit")
+			if !ok {
+				fatal(&clierr.CLIError{
+					Code:          clierr.ErrInvalidArgument,
+					Message:       "The 'limit' parameter must be an integer.",
+					InvalidParams: map[string]interface{}{"limit": raw},
+				})
 			}
+			limit = int(value)
 		}
 
-		listLimit := 20
-		listOffset := 0
+		offset := 0
+		if raw, exists := doc["offset"]; exists {
+			value, ok := service.GetIntField(doc, "offset")
+			if !ok {
+				fatal(&clierr.CLIError{
+					Code:          clierr.ErrInvalidArgument,
+					Message:       "The 'offset' parameter must be an integer.",
+					InvalidParams: map[string]interface{}{"offset": raw},
+				})
+			}
+			offset = int(value)
+		}
 
-		if v, ok := service.GetNumberField(doc, "limit"); ok {
-			listLimit = int(v)
-		}
-		if v, ok := service.GetNumberField(doc, "offset"); ok {
-			listOffset = int(v)
+		input := &service.ListTasksInput{
+			ID:        listFilterID,
+			Milestone: listFilterMilestone,
+			Sprint:    listFilterSprint,
+			Actor:     listFilterActor,
+			Statuses:  listStatuses,
+			Query:     listFilterQuery,
+			SortBy:    listSortBy,
+			Limit:     limit,
+			Offset:    offset,
+			Deleted:   deleted,
 		}
 
-		if listLimit < 0 {
-			fatal(errors.New("limit cannot be negative"))
-		}
-		if listOffset < 0 {
-			fatal(errors.New("offset cannot be negative"))
+		// block_reason is a case-insensitive substring match on the stored
+		// block reasons; '%', '_', and '\' are literal. The service escapes the
+		// value for LIKE ... ESCAPE '\'.
+		if raw, exists := doc["block_reason"]; exists {
+			s, isString := raw.(string)
+			if !isString {
+				fatal(&clierr.CLIError{
+					Code:          clierr.ErrInvalidArgument,
+					Message:       "The 'block_reason' parameter must be a string.",
+					InvalidParams: map[string]interface{}{"block_reason": raw},
+				})
+			}
+			input.BlockReason = s
 		}
 
 		database := openDB()
 		defer database.Close()
 
-		if listFilterID != "" {
-			task, err := database.ReadTask(listFilterID)
-			if err != nil {
-				fatal(err)
-			}
-			renderListResult(&service.ListTaskResult{
-				Tasks:   []service.TaskItem{service.TaskToItem(*task)},
-				Total:   1,
-				Limit:   1,
-				Offset:  0,
-				HasMore: false,
-			})
-			return
-		}
-
-		dbFilter := db.TaskFilter{
-			Milestone: listFilterMilestone,
-			Status:    listStatusFilter,
-			Actor:     listFilterActor,
-			SortBy:    listSortBy,
-			Limit:     listLimit,
-			Offset:    listOffset,
-		}
-
-		tasks, err := database.ListTasks(dbFilter)
+		result, err := service.ListTasks(database, input)
 		if err != nil {
 			fatal(err)
 		}
 
-		items := make([]service.TaskItem, 0, len(tasks))
-		for _, task := range tasks {
-			items = append(items, service.TaskToItem(task))
-		}
-
-		// Get the true total count of all matching records so that pagination
-		// metadata is accurate: reuse dbFilter's filters but clear SortBy,
-		// Limit, and Offset, which do not participate in counting.
-		dbFilter.SortBy, dbFilter.Limit, dbFilter.Offset = "", 0, 0
-		total, err := database.CountTasks(dbFilter)
-		if err != nil {
-			fatal(err)
-		}
-
-		// Determine whether there are more results beyond the current page.
-		// There are more if the current page doesn't reach the end of the
-		// full set.
-		hasMore := listOffset+len(items) < total
-
-		renderListResult(&service.ListTaskResult{
-			Tasks:   items,
-			Total:   total,
-			Limit:   listLimit,
-			Offset:  listOffset,
-			HasMore: hasMore,
-		})
+		renderListResult(result)
 	},
 }
 

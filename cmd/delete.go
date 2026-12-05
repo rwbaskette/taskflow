@@ -34,6 +34,10 @@ var deleteCmd = &cobra.Command{
 			fatal(err)
 		}
 
+		if jsonOutput() {
+			emitDeleteEnvelope(result)
+			return
+		}
 		fmt.Println("Task deleted successfully:")
 		fmt.Printf("  ID: %s\n", result.ID)
 		fmt.Printf("  Title: %s\n", result.Title)

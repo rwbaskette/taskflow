@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"strings"
 
@@ -73,6 +74,34 @@ func GetStringFieldTrim(doc map[string]interface{}, field string) (string, bool)
 // GetNumberField returns a numeric field value.
 func GetNumberField(doc map[string]interface{}, field string) (float64, bool) {
 	return getField[float64](doc, field)
+}
+
+// GetBoolField returns a boolean field value; ok reports key presence with a
+// boolean type. A non-boolean value is reported as ok=false.
+func GetBoolField(doc map[string]interface{}, field string) (value bool, ok bool) {
+	return getField[bool](doc, field)
+}
+
+// GetIntField returns an integral JSON number as int64. A fractional value or a
+// non-number is reported as ok=false. Values are not clamped.
+func GetIntField(doc map[string]interface{}, field string) (value int64, ok bool) {
+	number, ok := getField[float64](doc, field)
+	if !ok {
+		return 0, false
+	}
+	if math.IsNaN(number) || math.IsInf(number, 0) {
+		return 0, false
+	}
+	if number != math.Trunc(number) {
+		return 0, false
+	}
+	// An integral float outside the int64 range cannot be represented. JSON
+	// documents parsed by encoding/json never produce this, but the guard keeps
+	// the conversion defined: the accepted range is [-2^63, 2^63).
+	if number < -9223372036854775808.0 || number >= 9223372036854775808.0 {
+		return 0, false
+	}
+	return int64(number), true
 }
 
 // GetIDField extracts the required 'id' parameter from a parsed JSON

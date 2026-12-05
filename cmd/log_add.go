@@ -3,6 +3,7 @@ package cmd
 import (
 	"encoding/json"
 	"fmt"
+	"os"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -106,6 +107,13 @@ in the project database.`,
 			fatal(err)
 		}
 		fmt.Println(string(out))
+
+		// The secret scan is advisory (SPEC 8.20 and 16.4). It runs after the
+		// success line, on the stored content and the compact metadata string
+		// that was written, and it prints field names only to stderr. It never
+		// blocks the write, never prints the matched text, and never changes
+		// the exit code.
+		service.WriteSecretWarning(os.Stderr, service.ScanForSecrets(entry.Content, entry.Metadata))
 	},
 }
 

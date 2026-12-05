@@ -12,7 +12,7 @@ var updateJSON string
 var updateCmd = &cobra.Command{
 	Use:   "update",
 	Short: "Update an existing task",
-	Long:  "Update an existing task by its ID.\n\nThe update can be specified as a JSON document via argument or stdin.\nFields: id (required), title, description, status, milestone, actor.",
+	Long:  "Update an existing task by its ID.\n\nThe update can be specified as a JSON document via argument or stdin.\nFields: id (required), title, description, status, milestone, actor, expected_version.\nexpected_version alone is a legal no-op write that bumps the version.",
 	Example: `  task update '{"id":"1","title":"New title"}'
   echo '{"id":"1","status":"in_progress"}' | task update -
   task update -`,
@@ -31,7 +31,10 @@ var updateCmd = &cobra.Command{
 		description, hasDesc := service.GetStringFieldTrim(doc, "description")
 		status, hasStatus := service.GetStringFieldTrim(doc, "status")
 		milestone, hasMilestone := service.GetStringFieldTrim(doc, "milestone")
+		sprint, hasSprint := service.GetStringFieldTrim(doc, "sprint")
 		actor, hasActor := service.GetStringFieldTrim(doc, "actor")
+		expectedVersion := parseExpectedVersion(doc)
+		hasExpectedVersion := expectedVersion != nil
 
 		validateOptionalTaskFields(title, milestone, actor)
 
@@ -39,17 +42,19 @@ var updateCmd = &cobra.Command{
 			status = normalizeStatus(status)
 		}
 
-		if !hasTitle && !hasDesc && !hasStatus && !hasMilestone && !hasActor {
-			fatal(clierr.MissingArgumentError("update field", "at least one of title, description, status, milestone, or actor is required in JSON"))
+		if !hasTitle && !hasDesc && !hasStatus && !hasMilestone && !hasSprint && !hasActor && !hasExpectedVersion {
+			fatal(clierr.MissingArgumentError("update field", "at least one of title, description, status, milestone, sprint, actor, or expected_version is required in JSON"))
 		}
 
 		input := &service.UpdateTaskInput{
-			ID:          id,
-			Title:       title,
-			Description: description,
-			Milestone:   milestone,
-			Status:      status,
-			Actor:       actor,
+			ID:              id,
+			Title:           title,
+			Description:     description,
+			Milestone:       milestone,
+			Sprint:          sprint,
+			Status:          status,
+			Actor:           actor,
+			ExpectedVersion: expectedVersion,
 		}
 
 		result, err := service.UpdateTask(database, input)
@@ -57,6 +62,10 @@ var updateCmd = &cobra.Command{
 			fatal(err)
 		}
 
+		if jsonOutput() {
+			emitTaskEnvelope("update", result)
+			return
+		}
 		printTaskResult("updated", result)
 	},
 }

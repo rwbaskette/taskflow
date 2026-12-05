@@ -54,6 +54,10 @@ var completeCmd = &cobra.Command{
 			fatal(err)
 		}
 
+		if jsonOutput() {
+			emitTaskEnvelope("complete", result)
+			return
+		}
 		printStatusResult("completed", result)
 	},
 }

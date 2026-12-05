@@ -14,7 +14,7 @@ var unblockJSON string
 var unblockCmd = &cobra.Command{
 	Use:   "unblock",
 	Short: "Unblock a previously blocked task",
-	Long:  "Unblock a task that was previously blocked, transitioning it from 'blocked' back to 'todo' status.\n\nAn unblocked task becomes actionable again. Optionally update the description during unblocking.\nUse 'task list --status blocked' to find blocked task IDs.",
+	Long:  "Unblock a task that was previously blocked, transitioning it from 'blocked' back to 'todo' status.\n\nAn unblocked task becomes actionable again and its block reasons are cleared. Optionally update the description during unblocking.\nFields: id (required), description (optional), expected_version (optional, integer >= 0).\nUse 'task list' to find blocked task IDs.",
 	Example: `  task unblock '{"id":"task-42"}'
   task unblock -j '{"id":"task-42","description":"Dependency resolved, ready to work"}'
   echo '{"id":"abc123"}' | task unblock -`,
@@ -43,11 +43,21 @@ var unblockCmd = &cobra.Command{
 			description = strings.TrimSpace(s)
 		}
 
-		result, err := service.UnblockTask(database, id, description)
+		expectedVersion := parseExpectedVersion(doc)
+
+		result, err := service.UnblockTask(database, &service.UnblockTaskInput{
+			ID:              id,
+			Description:     description,
+			ExpectedVersion: expectedVersion,
+		})
 		if err != nil {
 			fatal(err)
 		}
 
+		if jsonOutput() {
+			emitTaskEnvelope("unblock", result)
+			return
+		}
 		printStatusResult("unblocked", result)
 	},
 }
