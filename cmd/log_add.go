@@ -22,7 +22,14 @@ Fields: actor (required, up to 200 bytes), content (required, up to 16384
 bytes), category (one of build, test, error, decision, note; default note),
 task_id (optional), metadata (optional JSON object), and created (optional
 RFC3339 timestamp). Entries cannot be edited, and the log must not duplicate
-git diffs or file contents.`,
+git diffs or file contents.
+
+JSON input is required: pass a document as a positional argument, with
+-j/--json, or on stdin with -. On success, add prints one compact JSON line
+with the generated id and created fields.
+
+Never log secrets, credentials, tokens, or personal data. The log is plaintext
+in the project database.`,
 	Example: `  taskflow log add '{"actor":"build-agent","category":"error","task_id":"12","content":"go build failed: undefined: sqlite3.FTS5","metadata":{"exit_code":1}}'
   taskflow log add -j '{"actor":"reviewer","category":"decision","content":"use external-content FTS5 with triggers"}'
   echo '{"actor":"build-agent","content":"switched to user_version migrations after the two-table gate missed the logs table"}' | taskflow log add -`,

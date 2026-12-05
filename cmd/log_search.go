@@ -29,7 +29,15 @@ Categories: build, test, error, decision, note.
 
 Filters: query, category, actor, task_id, since, until, limit, offset.
 limit defaults to 20 and must be between 1 and 100. offset defaults to 0 and
-must not be negative. An empty document lists the newest entries.`,
+must be between 0 and 100000. An empty document lists the newest entries.
+
+JSON is optional: pass a document with -j/--json, as a positional argument, or
+on stdin with -. The default document is {}.
+
+Output is indented JSON with entries, total, limit, offset, and has_more.
+
+Never write secrets, credentials, tokens, or personal data to the log: it is
+plaintext in the project database.`,
 	Example: `  taskflow log search '{"query":"linker error","category":"build","task_id":"12"}'
   taskflow log search '{"query":"fts5","since":"2026-11-01T00:00:00Z","limit":5,"offset":5}'
   taskflow log search '{}'    # newest 20 entries, excerpt only`,

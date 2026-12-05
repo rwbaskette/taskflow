@@ -30,7 +30,15 @@ duplicate git diffs or file contents.
 Categories: build, test, error, decision, note.
 
 Filters: category, actor, task_id, since, until, and limit. limit defaults to
-10 and must be between 1 and 100.`,
+10 and must be between 1 and 100.
+
+JSON is optional: pass a document with -j/--json, as a positional argument, or
+on stdin with -. The default document is {}.
+
+Output is indented JSON with entries, count, limit, and has_more.
+
+Never write secrets, credentials, tokens, or personal data to the log: it is
+plaintext in the project database.`,
 	Example: `  taskflow log tail '{}'
   taskflow log tail '{"task_id":"12","category":"error","limit":5}'`,
 	Args: cobra.MaximumNArgs(1),
