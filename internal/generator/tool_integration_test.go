@@ -42,7 +42,7 @@ var fakeBinary string
 //   - FAKE_LOG: append one line per invocation (the subcommand) to this file
 //
 // Non-version subcommands print the same JSON shape the real CLI's list
-// command prints (tasks/total/limit/offset/hasMore).
+// command prints (tasks/total/limit/offset/has_more).
 const fakeBinarySource = `package main
 
 import (
@@ -77,7 +77,7 @@ func main() {
 			time.Sleep(time.Duration(n) * time.Millisecond)
 		}
 	}
-	fmt.Println("{\"tasks\":[],\"total\":0,\"limit\":10,\"offset\":0,\"hasMore\":false}")
+	fmt.Println("{\"tasks\":[],\"total\":0,\"limit\":10,\"offset\":0,\"has_more\":false}")
 }
 `
 
@@ -327,11 +327,11 @@ func TestPluginRegistersAllTools(t *testing.T) {
 	intro := runGeneratedPlugin(t, testDir(t), generator.DefaultToolWrapperOptions())
 
 	want := []string{
-		"taskflow_add", "taskflow_block", "taskflow_complete", "taskflow_delete",
-		"taskflow_list_all", "taskflow_list_blocked", "taskflow_list_done",
-		"taskflow_list_status_in_progress", "taskflow_list_status_todo",
-		"taskflow_reset_timedout", "taskflow_start", "taskflow_unblock",
-		"taskflow_log_add", "taskflow_log_search", "taskflow_log_tail",
+		"taskflow_add", "taskflow_update", "taskflow_start", "taskflow_touch",
+		"taskflow_complete", "taskflow_block", "taskflow_unblock", "taskflow_delete",
+		"taskflow_restore", "taskflow_list", "taskflow_reset_timedout",
+		"taskflow_stats", "taskflow_doctor", "taskflow_log_add",
+		"taskflow_log_search", "taskflow_log_tail",
 	}
 	if len(intro.Tools) != len(want) {
 		t.Errorf("registered %d tools, want %d", len(intro.Tools), len(want))
@@ -376,18 +376,19 @@ func TestPluginDescriptions(t *testing.T) {
 		tool string
 		want string
 	}{
-		{"taskflow_add", "Add a new task to the task list"},
-		{"taskflow_block", "Block a task by providing its ID and a reason"},
-		{"taskflow_complete", "Mark a task as completed"},
+		{"taskflow_add", "Add a task to the project"},
+		{"taskflow_update", "Update a task"},
+		{"taskflow_start", "Claim a todo task atomically"},
+		{"taskflow_touch", "Extend the lease on an in-progress task"},
+		{"taskflow_complete", "Mark a task as done"},
+		{"taskflow_block", "Block a task with a reason"},
+		{"taskflow_unblock", "Unblock a task"},
 		{"taskflow_delete", "Soft delete a task"},
-		{"taskflow_list_all", "List all tasks"},
-		{"taskflow_list_blocked", "List blocked tasks"},
-		{"taskflow_list_done", "List completed tasks"},
-		{"taskflow_list_status_in_progress", "List in-progress tasks"},
-		{"taskflow_list_status_todo", "List todo tasks"},
+		{"taskflow_restore", "Restore a soft-deleted task"},
+		{"taskflow_list", "List tasks with optional filters"},
 		{"taskflow_reset_timedout", "Reset timed out tasks"},
-		{"taskflow_start", "Start working on a task"},
-		{"taskflow_unblock", "Unblock a previously blocked task"},
+		{"taskflow_stats", "Show task, log, database, and usage counts"},
+		{"taskflow_doctor", "Check anchor, database integrity"},
 		{"taskflow_log_add", "Append one process fact"},
 		{"taskflow_log_search", "Results are excerpts, capped at 100"},
 		{"taskflow_log_tail", "capped at 100 and newest first"},
@@ -418,17 +419,25 @@ func TestPluginArgTypes(t *testing.T) {
 		{"taskflow_add", "title", "string"},
 		{"taskflow_add", "description", "string"},
 		{"taskflow_add", "milestone", "string"},
+		{"taskflow_add", "sprint", "string"},
 		{"taskflow_add", "actor", "string"},
+		{"taskflow_update", "id", "string"},
+		{"taskflow_update", "expected_version", "number"},
 		{"taskflow_block", "id", "string"},
 		{"taskflow_block", "reason", "string"},
 		{"taskflow_complete", "id", "string"},
 		{"taskflow_delete", "id", "string"},
+		{"taskflow_restore", "id", "string"},
 		{"taskflow_start", "id", "string"},
-		{"taskflow_list_all", "milestone", "string"},
-		{"taskflow_list_all", "actor", "string"},
-		{"taskflow_list_all", "sort_by", "string"},
-		{"taskflow_list_all", "limit", "number"},
-		{"taskflow_list_all", "offset", "number"},
+		{"taskflow_start", "actor", "string"},
+		{"taskflow_touch", "id", "string"},
+		{"taskflow_list", "milestone", "string"},
+		{"taskflow_list", "sprint", "string"},
+		{"taskflow_list", "actor", "string"},
+		{"taskflow_list", "sort_by", "string"},
+		{"taskflow_list", "status", "array"},
+		{"taskflow_list", "limit", "number"},
+		{"taskflow_list", "offset", "number"},
 		{"taskflow_reset_timedout", "minutes", "number"},
 		{"taskflow_unblock", "id", "string"},
 		{"taskflow_unblock", "description", "string"},
@@ -476,21 +485,22 @@ func TestPluginArgCounts(t *testing.T) {
 		tool      string
 		wantCount int
 	}{
-		{"taskflow_add", 5},          // id, title, description, milestone, actor
-		{"taskflow_block", 2},        // id, reason
-		{"taskflow_complete", 1},     // id
-		{"taskflow_delete", 1},       // id
-		{"taskflow_list_all", 5},     // milestone, actor, sort_by, limit, offset
-		{"taskflow_list_blocked", 5}, // milestone, actor, sort_by, limit, offset
-		{"taskflow_list_done", 5},
-		{"taskflow_list_status_in_progress", 5},
-		{"taskflow_list_status_todo", 5},
-		{"taskflow_reset_timedout", 1}, // minutes
-		{"taskflow_start", 1},          // id
+		{"taskflow_add", 6},            // id, title, description, milestone, sprint, actor
+		{"taskflow_update", 8},         // id plus 7 optional fields
+		{"taskflow_start", 4},          // id, actor, lease_minutes, expected_version
+		{"taskflow_touch", 4},          // id, actor, lease_minutes, expected_version
+		{"taskflow_complete", 1},       // id
+		{"taskflow_block", 2},          // id, reason
 		{"taskflow_unblock", 2},        // id, description
-		{"taskflow_log_add", 4},        // actor, content, category, task_id
-		{"taskflow_log_search", 8},     // query, category, task_id, actor, since, until, limit, offset
-		{"taskflow_log_tail", 6},       // limit, category, task_id, actor, since, until
+		{"taskflow_delete", 1},         // id
+		{"taskflow_restore", 1},        // id
+		{"taskflow_list", 9},           // status, milestone, sprint, actor, block_reason, query, sort_by, limit, offset
+		{"taskflow_reset_timedout", 1}, // minutes
+		{"taskflow_stats", 0},
+		{"taskflow_doctor", 0},
+		{"taskflow_log_add", 4},    // actor, content, category, task_id
+		{"taskflow_log_search", 8}, // query, category, task_id, actor, since, until, limit, offset
+		{"taskflow_log_tail", 6},   // limit, category, task_id, actor, since, until
 	}
 	for _, tc := range cases {
 		t.Run(tc.tool, func(t *testing.T) {
@@ -514,17 +524,18 @@ func TestPluginRequiredArgs(t *testing.T) {
 		want []string
 	}{
 		{"taskflow_add", []string{"id", "title", "description", "milestone"}},
-		{"taskflow_block", []string{"id", "reason"}},
+		{"taskflow_update", []string{"id"}},
+		{"taskflow_start", []string{"id", "actor"}},
+		{"taskflow_touch", []string{"id", "actor"}},
 		{"taskflow_complete", []string{"id"}},
-		{"taskflow_delete", []string{"id"}},
-		{"taskflow_list_all", []string{}},
-		{"taskflow_list_blocked", []string{}},
-		{"taskflow_list_done", []string{}},
-		{"taskflow_list_status_in_progress", []string{}},
-		{"taskflow_list_status_todo", []string{}},
-		{"taskflow_reset_timedout", []string{}},
-		{"taskflow_start", []string{"id"}},
+		{"taskflow_block", []string{"id", "reason"}},
 		{"taskflow_unblock", []string{"id"}},
+		{"taskflow_delete", []string{"id"}},
+		{"taskflow_restore", []string{"id"}},
+		{"taskflow_list", []string{}},
+		{"taskflow_reset_timedout", []string{}},
+		{"taskflow_stats", []string{}},
+		{"taskflow_doctor", []string{}},
 		{"taskflow_log_add", []string{"actor", "content"}},
 		{"taskflow_log_search", []string{}},
 		{"taskflow_log_tail", []string{}},
@@ -556,15 +567,9 @@ func TestPluginSortByEnum(t *testing.T) {
 	shapes := toolMap(t, intro)
 
 	// The sort_by enum must mirror db.ValidSortKeys exactly.
-	wantEnum := []string{"status", "milestone", "created", "updated", "id", "title", "description", "actor"}
+	wantEnum := []string{"status", "milestone", "sprint", "created", "updated", "id", "title", "description", "actor"}
 
-	listTools := []string{
-		"taskflow_list_all",
-		"taskflow_list_blocked",
-		"taskflow_list_done",
-		"taskflow_list_status_in_progress",
-		"taskflow_list_status_todo",
-	}
+	listTools := []string{"taskflow_list"}
 	for _, name := range listTools {
 		t.Run(name, func(t *testing.T) {
 			s, ok := shapes[name]
@@ -750,35 +755,46 @@ await plugin.setup(ctx);
 const baseCtx = { sessionID: "ses_test", agent: "build", messageID: "msg_1", id: "call_1", signal: new AbortController().signal, progress: async () => {} };
 const parse = (text) => JSON.parse(text);
 
-// 1. add: the CLI prints a human-readable report.
+// 1. add returns the JSON envelope (the plugin sets TASKFLOW_FORMAT=json).
 let res = await byName("add").execute({ id: "t1", title: "Sample", description: "Sample task", milestone: "demo" }, baseCtx);
-assert(res.content.includes("Task added successfully"), "add output missing success line: " + res.content);
-assert(res.content.includes("ID: t1"), "add output missing ID: t1");
-assert(res.content.includes("Status: todo"), "add output missing Status: todo");
+assert(res.content.includes('"operation":"add"'), "add output missing operation: " + res.content);
+assert(res.content.includes('"id":"t1"'), "add output missing id: t1");
+assert(res.content.includes('"status":"todo"'), "add output missing status todo");
 
-// 2. start moves the task to in_progress.
-res = await byName("start").execute({ id: "t1" }, baseCtx);
-assert(res.content.includes("Status: in_progress"), "start output missing in_progress: " + res.content);
+// 2. start claims the task atomically; a second start fails.
+res = await byName("start").execute({ id: "t1", actor: "agent:a" }, baseCtx);
+assert(res.content.includes('"status":"in_progress"'), "start output missing in_progress: " + res.content);
+let startFailed = false;
+try {
+  await byName("start").execute({ id: "t1", actor: "agent:b" }, baseCtx);
+} catch (err) {
+  startFailed = true;
+  const msg = String(err && err.message ? err.message : err);
+  assert(msg.includes("INVALID_STATUS_TRANSITION") || msg.includes("cannot be started"), "unexpected second-start error: " + msg);
+}
+assert(startFailed, "the second start must fail");
 
-// 3. list_status_in_progress shows the task (list output is JSON).
-res = await byName("list_status_in_progress").execute({}, baseCtx);
+// 3. list with the status array shows the task.
+res = await byName("list").execute({ status: ["in_progress"] }, baseCtx);
 const inProgress = parse(res.content);
 assert(Array.isArray(inProgress.tasks) && inProgress.tasks.length === 1, "expected one in-progress task: " + res.content);
-assert(inProgress.tasks[0].ID === "t1", "in-progress task ID mismatch: " + JSON.stringify(inProgress.tasks[0]));
-assert(inProgress.tasks[0].Status === "in_progress", "in-progress task status mismatch");
+assert(inProgress.tasks[0].id === "t1", "in-progress task id mismatch: " + JSON.stringify(inProgress.tasks[0]));
+assert(inProgress.tasks[0].status === "in_progress", "in-progress task status mismatch");
+assert(inProgress.has_more === false, "list envelope must use has_more");
 
 // 4. complete marks the task done.
 res = await byName("complete").execute({ id: "t1" }, baseCtx);
-assert(res.content.includes("Status: done"), "complete output missing done: " + res.content);
+assert(res.content.includes('"status":"done"'), "complete output missing done: " + res.content);
 
-// 5. list_blocked shows nothing.
-res = await byName("list_blocked").execute({}, baseCtx);
+// 5. list blocked shows nothing.
+res = await byName("list").execute({ status: ["blocked"] }, baseCtx);
 const blocked = parse(res.content);
 assert(Array.isArray(blocked.tasks) && blocked.tasks.length === 0, "expected zero blocked tasks: " + res.content);
 
-// 6. reset_timedout succeeds with nothing timed out.
+// 6. reset_timedout returns its JSON document.
 res = await byName("reset_timedout").execute({ minutes: 30 }, baseCtx);
-assert(res.content.includes("No tasks were timed out.") || /Reset \d+ timed out/.test(res.content), "unexpected reset output: " + res.content);
+const reset = parse(res.content);
+assert(reset.operation === "reset-timedout", "unexpected reset output: " + res.content);
 
 // 7. A session directory that does not exist must drive the spawn cwd: the
 // CLI spawn has to fail, which proves the per-session directory is used.
@@ -794,9 +810,9 @@ assert(bogusFailed, "expected the bogus session directory to fail the spawn");
 
 // 8. A throwing session lookup falls back to the plugin directory and the
 // tool still runs.
-res = await byName("list_done").execute({}, { ...baseCtx, sessionID: "ses_throws" });
+res = await byName("list").execute({ status: ["done"] }, { ...baseCtx, sessionID: "ses_throws" });
 const done = parse(res.content);
-assert(Array.isArray(done.tasks) && done.tasks.length === 1 && done.tasks[0].ID === "t1", "expected t1 in done tasks: " + res.content);
+assert(Array.isArray(done.tasks) && done.tasks.length === 1 && done.tasks[0].id === "t1", "expected t1 in done tasks: " + res.content);
 
 console.log(JSON.stringify({ ok: true }));
 `
@@ -1121,9 +1137,9 @@ func TestPluginVersionGateProbesOnce(t *testing.T) {
 const logPath = process.env.FAKE_LOG;
 if (!logPath) throw new Error("FAKE_LOG not set");
 const countLines = (name) => readFileSync(logPath, "utf-8").split("\n").filter((line) => line.trim() === name).length;
-const first = await byName("list_all").execute({}, baseCtx);
+const first = await byName("list").execute({}, baseCtx);
 if (!first.content.includes("\"tasks\"")) throw new Error("unexpected first list output: " + first.content);
-const second = await byName("list_all").execute({}, baseCtx);
+const second = await byName("list").execute({}, baseCtx);
 if (!second.content.includes("\"tasks\"")) throw new Error("unexpected second list output: " + second.content);
 const versionLines = countLines("version");
 const listLines = countLines("list");
@@ -1159,7 +1175,7 @@ func TestPluginUsesDefaultBinaryWhenOptionAbsent(t *testing.T) {
 	// TASKFLOW_TEST_PLUGIN_OPTIONS stays unset, so the driver's fake ctx
 	// passes options: {}.
 	driver := fakeEditorSetup + `
-const res = await byName("list_all").execute({}, baseCtx);
+const res = await byName("list").execute({}, baseCtx);
 if (!res.content.includes("\"tasks\"")) throw new Error("unexpected list output: " + res.content);
 const listed = JSON.parse(res.content);
 if (listed.total !== 0) throw new Error("expected total 0 from the fake binary");

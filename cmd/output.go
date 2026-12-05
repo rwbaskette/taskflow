@@ -5,8 +5,6 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/spf13/cobra"
-
 	"github.com/rwbaskette/taskflow/internal/clierr"
 	"github.com/rwbaskette/taskflow/internal/db"
 	"github.com/rwbaskette/taskflow/internal/service"
@@ -93,7 +91,4 @@ func emitDeleteEnvelope(result *service.DeleteTaskResult) {
 
 func init() {
 	rootCmd.PersistentFlags().StringVar(&formatFlag, "format", "", "Output format: text or json (default text; env TASKFLOW_FORMAT)")
-	rootCmd.PersistentPreRun = func(cmd *cobra.Command, args []string) {
-		validateOutputFormat()
-	}
 }

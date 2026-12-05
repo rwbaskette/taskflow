@@ -13,6 +13,7 @@ import (
 	"github.com/rwbaskette/taskflow/internal/clierr"
 	"github.com/rwbaskette/taskflow/internal/db"
 	"github.com/rwbaskette/taskflow/internal/service"
+	"github.com/rwbaskette/taskflow/internal/telemetry"
 	"github.com/rwbaskette/taskflow/internal/version"
 	"github.com/spf13/cobra"
 )
@@ -49,6 +50,7 @@ func Execute() {
 // with a non-nil error, but the trailing os.Exit(1) keeps the helper
 // provably noreturn regardless.
 func fatal(err error) {
+	recordFailure(err)
 	clierr.HandleError(err)
 	os.Exit(1) // unreachable for non-nil err; guarantees fatal never returns
 }
@@ -71,6 +73,7 @@ func openDB() *db.DB {
 		printAnchorError(err) // always exits 2 (os.Exit(2) is its last statement)
 		os.Exit(2)            // unreachable; keeps openDB provably noreturn here
 	}
+	resolvedDBPath = path
 	database, err := db.NewDB(path)
 	if err != nil {
 		var schemaTooNew *db.SchemaTooNewError
@@ -343,4 +346,63 @@ func printSchemaTooNewError(err *db.SchemaTooNewError) {
 	fmt.Fprintf(os.Stderr, "taskflow: database schema version %d is newer than the supported version %d\n", err.Found, err.Supported)
 	fmt.Fprintf(os.Stderr, "remedy: upgrade the taskflow binary; this binary supports schema version %d\n", err.Supported)
 	os.Exit(2)
+}
+
+// activeOperation is the canonical operation name of the running command
+// (SPEC 10.4); resolvedDBPath is set by openDB.
+var (
+	activeOperation string
+	resolvedDBPath  string
+)
+
+// telemetryAllowlist names the write commands that record one usage row.
+var telemetryAllowlist = map[string]bool{
+	"add": true, "update": true, "start": true, "touch": true,
+	"complete": true, "block": true, "unblock": true, "delete": true,
+	"restore": true, "reset-timedout": true, "log-add": true,
+	"batch": true, "import": true,
+}
+
+// canonicalOperationName maps a Cobra command to its canonical operation name:
+// "taskflow log add" becomes "log-add"; the root command maps to "root".
+func canonicalOperationName(cmd *cobra.Command) string {
+	path := strings.TrimSpace(strings.TrimPrefix(cmd.CommandPath(), "taskflow"))
+	if path == "" {
+		return "root"
+	}
+	return strings.ReplaceAll(path, " ", "-")
+}
+
+// recordTelemetry records one allowlisted usage row. It is a no-op for read
+// commands, for the root command, and before a database path is known.
+func recordTelemetry(success bool, errorCode string) {
+	if resolvedDBPath == "" || !telemetryAllowlist[activeOperation] {
+		return
+	}
+	telemetry.Record(resolvedDBPath, activeOperation, success, errorCode, telemetry.Client())
+}
+
+// recordFailure records the failed allowlisted invocation. Commands that fail
+// before openDB have no path and record nothing.
+func recordFailure(err error) {
+	code := "UNEXPECTED_ERROR"
+	var cliErr *clierr.CLIError
+	if errors.As(err, &cliErr) {
+		code = string(cliErr.Code)
+	}
+	recordTelemetry(false, code)
+}
+
+func init() {
+	rootCmd.PersistentPreRun = func(cmd *cobra.Command, args []string) {
+		activeOperation = canonicalOperationName(cmd)
+		validateOutputFormat()
+	}
+	rootCmd.PersistentPostRun = func(cmd *cobra.Command, args []string) {
+		// batch records its own single row.
+		if activeOperation == "batch" {
+			return
+		}
+		recordTelemetry(true, "")
+	}
 }

@@ -858,8 +858,8 @@ func TestGenerateToolWrapperLogTools(t *testing.T) {
 func TestGenerateToolWrapperEmbeddedVersionMatchesPackageVersion(t *testing.T) {
 	// This test pins the release: the plugin template and VERSION must move
 	// together (SPEC 12.3).
-	if version.Version != "0.3.0" {
-		t.Fatalf("version.Version = %q, want 0.3.0", version.Version)
+	if version.Version != "0.4.0" {
+		t.Fatalf("version.Version = %q, want 0.4.0", version.Version)
 	}
 
 	result := generateToolWrapper(t, &ToolWrapperOptions{BinaryPath: "taskflow", Version: version.Version})
@@ -870,9 +870,9 @@ func TestGenerateToolWrapperEmbeddedVersionMatchesPackageVersion(t *testing.T) {
 }
 
 func TestGenerateToolWrapperByteBudget(t *testing.T) {
-	// The 0.3.0 plugin was 22,746 bytes with 15 tools; the 16-tool 0.3.0-era
-	// set must not be larger (SPEC 12.2). The merged list registration must
-	// stay within 2,000 bytes.
+	// The 0.3.0 plugin was 22,746 bytes with 15 tools; the 0.4.0 16-tool set
+	// must not be larger (SPEC 12.2). The merged list registration must stay
+	// within 2,000 bytes.
 	const (
 		wantMaxPluginBytes = 22746
 		wantMaxListBytes   = 2000
