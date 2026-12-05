@@ -42,7 +42,9 @@ func buildTaskflowBinary(t *testing.T) (binPath string, cleanup func()) {
 	// Build the binary
 	cmd := exec.Command("go", "build", "-o", binPath, ".")
 	cmd.Dir = projectRoot
-	cmd.Env = append(os.Environ(), "CGO_ENABLED=1")
+	// This project is CGO-free (see AGENTS.md). Force CGO off so this helper
+	// builds on hosts without a C compiler and matches the production build.
+	cmd.Env = append(os.Environ(), "CGO_ENABLED=0")
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
