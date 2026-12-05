@@ -70,7 +70,7 @@ The `binaryPath` value must be an absolute path or a real executable on `PATH`; 
 Requirements and behavior:
 
 - Requires OpenCode 2.0 and Node 18+.
-- The plugin registers 12 tools namespaced `taskflow_*` (see the tool table under [Usage](#usage)).
+- The plugin registers 15 tools namespaced `taskflow_*` (see the tool table under [Usage](#usage)).
 - Each tool spawns taskflow in the session's working directory (worktree-aware), so taskflow finds the database by walking up from that directory for the `.taskflow` anchor.
 - Tool calls are canceled when the session stops.
 - After upgrading taskflow, rerun `taskflow tool-wrapper` to regenerate the plugin. The plugin refuses a taskflow with a different major version (or a different minor version while the major is 0), a missing binary, or unparseable version output, and the error says to regenerate the plugin.
@@ -328,6 +328,11 @@ The `tool-wrapper` command generates a complete OpenCode 2.0 plugin (a `Plugin.d
 | `taskflow_reset_timedout` | `taskflow reset-timedout '{"minutes":30}'` | Reset timed-out tasks to todo |
 | `taskflow_start` | `taskflow update '{"id":"...","status":"in_progress"}'` | Start working on a task |
 | `taskflow_unblock` | `taskflow unblock '{"id":"..."}'` | Unblock a blocked task |
+| `taskflow_log_add` | `taskflow log add '{"actor":"...","content":"..."}'` | Append one process fact to the append-only log |
+| `taskflow_log_search` | `taskflow log search '{"query":"..."}'` | Search the log; returns excerpts |
+| `taskflow_log_tail` | `taskflow log tail '{"limit":5}'` | Read the newest full log entries |
+
+Taskflow 0.3.0 adds these three log tools. The generated plugin embeds the taskflow version it was generated with, and the plugin and installed binary must share the same minor version while the major version is 0. After upgrading taskflow, regenerate the plugin with `taskflow tool-wrapper --output .opencode/plugins/taskflow.ts`.
 
 ### Starting a Task
 
