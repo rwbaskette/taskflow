@@ -72,6 +72,10 @@ func openDB() *db.DB {
 	}
 	database, err := db.NewDB(path)
 	if err != nil {
+		var schemaTooNew *db.SchemaTooNewError
+		if errors.As(err, &schemaTooNew) {
+			printSchemaTooNewError(schemaTooNew) // always exits 2
+		}
 		fatal(err)
 	}
 	return database
@@ -256,5 +260,15 @@ func renderAnchorError(err error) string {
 // clierr.HandleError (JSON, exit 1); they render as plain text here.
 func printAnchorError(err error) {
 	fmt.Fprint(os.Stderr, renderAnchorError(err))
+	os.Exit(2)
+}
+
+// printSchemaTooNewError reports a database schema created by a newer taskflow
+// binary. It follows the init-style contract: plain text on stderr, exit 2, and
+// an explicit upgrade instruction. This binary never runs DDL against a newer
+// schema.
+func printSchemaTooNewError(err *db.SchemaTooNewError) {
+	fmt.Fprintf(os.Stderr, "taskflow: database schema version %d is newer than the supported version %d\n", err.Found, err.Supported)
+	fmt.Fprintf(os.Stderr, "remedy: upgrade the taskflow binary; this binary supports schema version %d\n", err.Supported)
 	os.Exit(2)
 }
