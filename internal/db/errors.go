@@ -20,6 +20,9 @@ var (
 	// FTS5 virtual table. modernc.org/sqlite v1.50.1 provides FTS5; this
 	// sentinel guards against an unexpected driver change.
 	ErrFTS5Unavailable = errors.New("sqlite FTS5 support is unavailable")
+
+	// ErrNilLog is returned when a nil log entry is passed to a function
+	ErrNilLog = errors.New("nil log provided")
 )
 
 // SchemaTooNewError is returned when the database was created by a newer
@@ -74,4 +77,14 @@ type TaskNotBlockedError struct {
 
 func (e *TaskNotBlockedError) Error() string {
 	return fmt.Sprintf("task %q is in %q status, not blocked", e.ID, e.Status)
+}
+
+// InvalidLogError wraps log validation errors, mirroring InvalidTaskError.
+type InvalidLogError struct {
+	Field   string
+	Message string
+}
+
+func (e *InvalidLogError) Error() string {
+	return fmt.Sprintf("invalid log field %q: %s", e.Field, e.Message)
 }
