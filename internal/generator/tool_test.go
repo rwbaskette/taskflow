@@ -1,8 +1,12 @@
 package generator
 
 import (
+	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/rwbaskette/taskflow/internal/db"
+	"github.com/rwbaskette/taskflow/internal/version"
 )
 
 // generateToolWrapper is a helper that fails the test on a generation error
@@ -132,15 +136,16 @@ func TestGenerateToolWrapperToolBlockCounts(t *testing.T) {
 func TestGenerateToolWrapperRequiredArrays(t *testing.T) {
 	result := generateToolWrapper(t, DefaultToolWrapperOptions())
 
-	// Exactly six tools carry a required array: add, block, complete,
-	// delete, start, and unblock. The five list tools and reset_timedout
-	// have none.
-	if count := strings.Count(result, "required: ["); count != 6 {
-		t.Errorf("GenerateToolWrapper() required array count = %d, want 6", count)
+	// Exactly seven tools carry a required array: add, block, complete,
+	// delete, start, unblock, and log_add. The five list tools,
+	// reset_timedout, log_search, and log_tail have none.
+	if count := strings.Count(result, "required: ["); count != 7 {
+		t.Errorf("GenerateToolWrapper() required array count = %d, want 7", count)
 	}
 	wantArrays := []string{
 		`required: ["id", "title", "description", "milestone"],`, // add
 		`required: ["id", "reason"],`,                            // block
+		`required: ["actor", "content"],`,                        // log_add
 	}
 	for _, want := range wantArrays {
 		if !strings.Contains(result, want) {
@@ -171,13 +176,21 @@ func TestGenerateToolWrapperJSONSchemaTyping(t *testing.T) {
 		t.Errorf("GenerateToolWrapper() sort_by enum count = %d, want 5", count)
 	}
 
-	// limit and offset use minimum 0 (2 args x 5 list tools); reset_timedout's
-	// minutes uses minimum 1.
-	if count := strings.Count(result, "minimum: 0"); count != 10 {
-		t.Errorf("GenerateToolWrapper() minimum: 0 count = %d, want 10", count)
+	// limit and offset use minimum 0 (2 args x 5 list tools, plus
+	// log_search's offset); reset_timedout's minutes, log_search's limit, and
+	// log_tail's limit use minimum 1.
+	if count := strings.Count(result, "minimum: 0"); count != 11 {
+		t.Errorf("GenerateToolWrapper() minimum: 0 count = %d, want 11", count)
 	}
-	if count := strings.Count(result, "minimum: 1"); count != 1 {
-		t.Errorf("GenerateToolWrapper() minimum: 1 count = %d, want 1", count)
+	if count := strings.Count(result, "minimum: 1"); count != 3 {
+		t.Errorf("GenerateToolWrapper() minimum: 1 count = %d, want 3", count)
+	}
+
+	// The category enum is advertised on all three log tools and mirrors
+	// db.ValidCategories exactly.
+	wantCategoryEnum := `enum: ["build", "test", "error", "decision", "note"]`
+	if count := strings.Count(result, wantCategoryEnum); count != 3 {
+		t.Errorf("GenerateToolWrapper() category enum count = %d, want 3", count)
 	}
 }
 
@@ -320,6 +333,22 @@ func TestGenerateToolWrapperSubcommands(t *testing.T) {
 			t.Errorf("GenerateToolWrapper() %q count = %d, want 1", want, count)
 		}
 	}
+
+	// The log tools use two-token CLI paths; the legacy single-token "log"
+	// path must never appear.
+	logPaths := []string{
+		`["log", "add", JSON.stringify(payload)]`,
+		`["log", "search", JSON.stringify(payload)]`,
+		`["log", "tail", JSON.stringify(payload)]`,
+	}
+	for _, want := range logPaths {
+		if count := strings.Count(result, want); count != 1 {
+			t.Errorf("GenerateToolWrapper() %q count = %d, want 1", want, count)
+		}
+	}
+	if count := strings.Count(result, `["log", JSON.stringify(payload)]`); count != 0 {
+		t.Errorf(`GenerateToolWrapper() ["log", ...] count = %d, want 0`, count)
+	}
 }
 
 func TestGenerateToolWrapperFixedStatuses(t *testing.T) {
@@ -360,6 +389,9 @@ func TestGenerateToolWrapperToolNames(t *testing.T) {
 		"reset_timedout",
 		"start",
 		"unblock",
+		"log_add",
+		"log_search",
+		"log_tail",
 	}
 	for _, name := range commandNames {
 		pattern := `name: "` + name + `"`
@@ -368,7 +400,7 @@ func TestGenerateToolWrapperToolNames(t *testing.T) {
 		}
 	}
 
-	// Twelve tool name fields; the namespace registration uses the
+	// Fifteen tool name fields; the namespace registration uses the
 	// NAMESPACE constant, so it carries no quoted name field.
 	if count := strings.Count(result, `name: "`); count != len(commandNames) {
 		t.Errorf("GenerateToolWrapper() name field count = %d, want %d", count, len(commandNames))
@@ -391,12 +423,135 @@ func TestGenerateToolWrapperContainsDescription(t *testing.T) {
 		"Reset timed out tasks to todo status",
 		"Start working on a task",
 		"Unblock a previously blocked task",
+		"Append one process fact",
+		"Search the append-only project log",
+		"Read the newest full entries",
 	}
 
 	for _, desc := range descriptions {
 		if !strings.Contains(result, desc) {
 			t.Errorf("GenerateToolWrapper() output missing description: %s", desc)
 		}
+	}
+}
+
+// toolBlock returns the generated source for one tool registration, from its
+// name line through the end of its editor.add call. It fails the test when the
+// name is missing.
+func toolBlock(t *testing.T, source, name string) string {
+	t.Helper()
+	marker := `name: "` + name + `",`
+	start := strings.Index(source, marker)
+	if start < 0 {
+		t.Fatalf("tool %q not found in generated output", name)
+	}
+	rest := source[start:]
+	end := strings.Index(rest, "\n      });")
+	if end < 0 {
+		t.Fatalf("tool %q block has no closing editor.add call", name)
+	}
+	return rest[:end]
+}
+
+func TestGenerateToolWrapperLogTools(t *testing.T) {
+	result := generateToolWrapper(t, DefaultToolWrapperOptions())
+
+	paths := []string{
+		`["log", "add", JSON.stringify(payload)]`,
+		`["log", "search", JSON.stringify(payload)]`,
+		`["log", "tail", JSON.stringify(payload)]`,
+	}
+	for _, want := range paths {
+		if count := strings.Count(result, want); count != 1 {
+			t.Errorf("GenerateToolWrapper() %q count = %d, want 1", want, count)
+		}
+	}
+
+	add := toolBlock(t, result, "log_add")
+	search := toolBlock(t, result, "log_search")
+	tail := toolBlock(t, result, "log_tail")
+
+	// log_add is the only log tool with required arguments.
+	if !strings.Contains(add, `required: ["actor", "content"],`) {
+		t.Errorf("log_add block missing exact required list %q", `required: ["actor", "content"],`)
+	}
+	if count := strings.Count(add, "required: ["); count != 1 {
+		t.Errorf("log_add required array count = %d, want 1", count)
+	}
+	for _, block := range []struct {
+		name string
+		body string
+	}{{"log_search", search}, {"log_tail", tail}} {
+		if strings.Contains(block.body, "required: [") {
+			t.Errorf("%s block must not carry a required array", block.name)
+		}
+	}
+
+	// The category enum on every log tool must mirror db.ValidCategories.
+	quoted := make([]string, len(db.ValidCategories))
+	for i, category := range db.ValidCategories {
+		quoted[i] = strconv.Quote(category)
+	}
+	wantCategoryEnum := "enum: [" + strings.Join(quoted, ", ") + "]"
+	if count := strings.Count(result, wantCategoryEnum); count != 3 {
+		t.Errorf("category enum %q count = %d, want 3", wantCategoryEnum, count)
+	}
+	for _, block := range []struct {
+		name string
+		body string
+	}{{"log_add", add}, {"log_search", search}, {"log_tail", tail}} {
+		if !strings.Contains(block.body, wantCategoryEnum) {
+			t.Errorf("%s block missing category enum %q", block.name, wantCategoryEnum)
+		}
+	}
+
+	// Pagination schemas carry the documented minimum values.
+	wantProps := []string{
+		`limit: { type: "number", minimum: 1, description: "Maximum entries to return (default 20, max 100)" },`,
+		`offset: { type: "number", minimum: 0, description: "Entries to skip (default 0)" },`,
+		`limit: { type: "number", minimum: 1, description: "Maximum entries to return (default 10, max 100)" },`,
+	}
+	for _, want := range wantProps {
+		if count := strings.Count(result, want); count != 1 {
+			t.Errorf("GenerateToolWrapper() %q count = %d, want 1", want, count)
+		}
+	}
+
+	// Every log description states the append-only and no-diffs rules.
+	for _, block := range []struct {
+		name string
+		body string
+	}{{"log_add", add}, {"log_search", search}, {"log_tail", tail}} {
+		for _, phrase := range []string{"append-only", "Do not log diffs or file contents"} {
+			if !strings.Contains(block.body, phrase) {
+				t.Errorf("%s description missing %q", block.name, phrase)
+			}
+		}
+	}
+
+	// Tool-specific result contracts.
+	if !strings.Contains(add, "Returns the generated id and created timestamp") {
+		t.Error("log_add description missing the id/created result contract")
+	}
+	if !strings.Contains(search, "Results are excerpts, capped at 100") {
+		t.Error("log_search description missing the excerpt/cap contract")
+	}
+	if !strings.Contains(tail, "capped at 100 and newest first") {
+		t.Error("log_tail description missing the newest-first contract")
+	}
+}
+
+func TestGenerateToolWrapperEmbeddedVersionMatchesPackageVersion(t *testing.T) {
+	// This test pins the release: the plugin template and VERSION must move
+	// together (SPEC 11.3).
+	if version.Version != "0.3.0" {
+		t.Fatalf("version.Version = %q, want 0.3.0", version.Version)
+	}
+
+	result := generateToolWrapper(t, &ToolWrapperOptions{BinaryPath: "taskflow", Version: version.Version})
+	want := `const TASKFLOW_PLUGIN_VERSION = "` + version.Version + `";`
+	if !strings.Contains(result, want) {
+		t.Errorf("GenerateToolWrapper() output missing: %s", want)
 	}
 }
 

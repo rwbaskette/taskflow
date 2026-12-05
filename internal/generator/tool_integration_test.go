@@ -12,7 +12,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/rwbaskette/taskflow/internal/db"
 	"github.com/rwbaskette/taskflow/internal/generator"
+	"github.com/rwbaskette/taskflow/internal/version"
 )
 
 // sharedDir is created once by TestMain. It contains node_modules after
@@ -239,6 +241,7 @@ console.log(JSON.stringify({
     for (const [argName, prop] of Object.entries(props)) {
       const shape = { type: prop.type };
       if (prop.enum) shape.enum = prop.enum;
+      if (typeof prop.minimum === "number") shape.minimum = prop.minimum;
       properties[argName] = shape;
     }
     return {
@@ -252,11 +255,12 @@ console.log(JSON.stringify({
 }));
 `
 
-// argShape mirrors one serialized property: its JSON Schema type and, for
-// sort_by, the enum values.
+// argShape mirrors one serialized property: its JSON Schema type, enum values
+// when present, and minimum when present.
 type argShape struct {
-	Type string   `json:"type"`
-	Enum []string `json:"enum"`
+	Type    string   `json:"type"`
+	Enum    []string `json:"enum"`
+	Minimum *float64 `json:"minimum"`
 }
 
 // toolShape mirrors one serialized tool registration.
@@ -327,6 +331,7 @@ func TestPluginRegistersAllTools(t *testing.T) {
 		"taskflow_list_all", "taskflow_list_blocked", "taskflow_list_done",
 		"taskflow_list_status_in_progress", "taskflow_list_status_todo",
 		"taskflow_reset_timedout", "taskflow_start", "taskflow_unblock",
+		"taskflow_log_add", "taskflow_log_search", "taskflow_log_tail",
 	}
 	if len(intro.Tools) != len(want) {
 		t.Errorf("registered %d tools, want %d", len(intro.Tools), len(want))
@@ -383,6 +388,9 @@ func TestPluginDescriptions(t *testing.T) {
 		{"taskflow_reset_timedout", "Reset timed out tasks"},
 		{"taskflow_start", "Start working on a task"},
 		{"taskflow_unblock", "Unblock a previously blocked task"},
+		{"taskflow_log_add", "Append one process fact"},
+		{"taskflow_log_search", "Results are excerpts, capped at 100"},
+		{"taskflow_log_tail", "capped at 100 and newest first"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.tool, func(t *testing.T) {
@@ -424,6 +432,24 @@ func TestPluginArgTypes(t *testing.T) {
 		{"taskflow_reset_timedout", "minutes", "number"},
 		{"taskflow_unblock", "id", "string"},
 		{"taskflow_unblock", "description", "string"},
+		{"taskflow_log_add", "actor", "string"},
+		{"taskflow_log_add", "content", "string"},
+		{"taskflow_log_add", "category", "string"},
+		{"taskflow_log_add", "task_id", "string"},
+		{"taskflow_log_search", "query", "string"},
+		{"taskflow_log_search", "category", "string"},
+		{"taskflow_log_search", "task_id", "string"},
+		{"taskflow_log_search", "actor", "string"},
+		{"taskflow_log_search", "since", "string"},
+		{"taskflow_log_search", "until", "string"},
+		{"taskflow_log_search", "limit", "number"},
+		{"taskflow_log_search", "offset", "number"},
+		{"taskflow_log_tail", "limit", "number"},
+		{"taskflow_log_tail", "category", "string"},
+		{"taskflow_log_tail", "task_id", "string"},
+		{"taskflow_log_tail", "actor", "string"},
+		{"taskflow_log_tail", "since", "string"},
+		{"taskflow_log_tail", "until", "string"},
 	}
 	for _, tc := range cases {
 		t.Run(fmt.Sprintf("%s.%s", tc.tool, tc.arg), func(t *testing.T) {
@@ -462,6 +488,9 @@ func TestPluginArgCounts(t *testing.T) {
 		{"taskflow_reset_timedout", 1}, // minutes
 		{"taskflow_start", 1},          // id
 		{"taskflow_unblock", 2},        // id, description
+		{"taskflow_log_add", 4},        // actor, content, category, task_id
+		{"taskflow_log_search", 8},     // query, category, task_id, actor, since, until, limit, offset
+		{"taskflow_log_tail", 6},       // limit, category, task_id, actor, since, until
 	}
 	for _, tc := range cases {
 		t.Run(tc.tool, func(t *testing.T) {
@@ -496,6 +525,9 @@ func TestPluginRequiredArgs(t *testing.T) {
 		{"taskflow_reset_timedout", []string{}},
 		{"taskflow_start", []string{"id"}},
 		{"taskflow_unblock", []string{"id"}},
+		{"taskflow_log_add", []string{"actor", "content"}},
+		{"taskflow_log_search", []string{}},
+		{"taskflow_log_tail", []string{}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.tool, func(t *testing.T) {
@@ -563,6 +595,92 @@ func TestPluginSortByEnum(t *testing.T) {
 		if len(prop.Enum) != 0 {
 			t.Errorf("taskflow_add arg %q carries an unexpected enum %v", argName, prop.Enum)
 		}
+	}
+}
+
+func TestPluginLogToolSchemas(t *testing.T) {
+	intro := runGeneratedPlugin(t, testDir(t), generator.DefaultToolWrapperOptions())
+	shapes := toolMap(t, intro)
+
+	logTools := []string{"taskflow_log_add", "taskflow_log_search", "taskflow_log_tail"}
+	for _, name := range logTools {
+		t.Run(name+".category", func(t *testing.T) {
+			s, ok := shapes[name]
+			if !ok {
+				t.Fatalf("tool %q not found", name)
+			}
+			category, ok := s.Properties["category"]
+			if !ok {
+				t.Fatalf("tool %q has no category arg", name)
+			}
+			if len(category.Enum) != len(db.ValidCategories) {
+				t.Fatalf("category enum = %v, want %v", category.Enum, db.ValidCategories)
+			}
+			for i := range db.ValidCategories {
+				if category.Enum[i] != db.ValidCategories[i] {
+					t.Fatalf("category enum = %v, want %v", category.Enum, db.ValidCategories)
+				}
+			}
+		})
+	}
+
+	minimums := []struct {
+		tool string
+		arg  string
+		want float64
+	}{
+		{"taskflow_log_search", "limit", 1},
+		{"taskflow_log_search", "offset", 0},
+		{"taskflow_log_tail", "limit", 1},
+	}
+	for _, tc := range minimums {
+		t.Run(tc.tool+"."+tc.arg+".minimum", func(t *testing.T) {
+			s, ok := shapes[tc.tool]
+			if !ok {
+				t.Fatalf("tool %q not found", tc.tool)
+			}
+			prop, ok := s.Properties[tc.arg]
+			if !ok {
+				t.Fatalf("tool %q has no %s arg", tc.tool, tc.arg)
+			}
+			if prop.Minimum == nil {
+				t.Fatalf("%s.%s has no minimum, want %v", tc.tool, tc.arg, tc.want)
+			}
+			if *prop.Minimum != tc.want {
+				t.Errorf("%s.%s minimum = %v, want %v", tc.tool, tc.arg, *prop.Minimum, tc.want)
+			}
+		})
+	}
+
+	// log_add is the only log tool with required arguments.
+	add, ok := shapes["taskflow_log_add"]
+	if !ok {
+		t.Fatal("tool taskflow_log_add not found")
+	}
+	wantRequired := []string{"actor", "content"}
+	if len(add.Required) != len(wantRequired) {
+		t.Fatalf("log_add required = %v, want %v", add.Required, wantRequired)
+	}
+	for i := range wantRequired {
+		if add.Required[i] != wantRequired[i] {
+			t.Fatalf("log_add required = %v, want %v", add.Required, wantRequired)
+		}
+	}
+}
+
+func TestPluginVersionMatchesPackageVersion(t *testing.T) {
+	// The plugin embeds internal/version.Version; this pins the release
+	// coupling described in SPEC 11.3.
+	if version.Version != "0.3.0" {
+		t.Fatalf("version.Version = %q, want 0.3.0", version.Version)
+	}
+	src, err := generator.GenerateToolWrapper(&generator.ToolWrapperOptions{BinaryPath: "taskflow", Version: version.Version})
+	if err != nil {
+		t.Fatalf("GenerateToolWrapper: %v", err)
+	}
+	want := `const TASKFLOW_PLUGIN_VERSION = "` + version.Version + `";`
+	if !strings.Contains(src, want) {
+		t.Errorf("generated plugin missing %s", want)
 	}
 }
 
@@ -679,6 +797,77 @@ assert(bogusFailed, "expected the bogus session directory to fail the spawn");
 res = await byName("list_done").execute({}, { ...baseCtx, sessionID: "ses_throws" });
 const done = parse(res.content);
 assert(Array.isArray(done.tasks) && done.tasks.length === 1 && done.tasks[0].ID === "t1", "expected t1 in done tasks: " + res.content);
+
+console.log(JSON.stringify({ ok: true }));
+`
+	driverPath := filepath.Join(dir, "driver.mjs")
+	if err := os.WriteFile(driverPath, []byte(driver), 0600); err != nil {
+		t.Fatalf("write driver.mjs: %v", err)
+	}
+	out := runNode(t, driverPath)
+	if !strings.Contains(out, `"ok":true`) {
+		t.Fatalf("driver did not report ok: %s", out)
+	}
+}
+
+// TestPluginExecutesLogToolsRealBinary proves the rendered two-token CLI
+// paths really reach `taskflow log add/search/tail`: each tool is executed
+// through the generated plugin against the real binary built by TestMain.
+func TestPluginExecutesLogToolsRealBinary(t *testing.T) {
+	dir := testDir(t)
+	writePlugin(t, dir, generator.DefaultToolWrapperOptions())
+
+	scratch := t.TempDir()
+	sessionDir := filepath.Join(scratch, "sessiondir")
+	if err := os.MkdirAll(sessionDir, 0755); err != nil {
+		t.Fatalf("create session dir: %v", err)
+	}
+
+	t.Setenv("TASKFLOW_DIR", filepath.Join(scratch, "data"))
+	t.Setenv("TASKFLOW_TEST_BINARY", testBinary)
+	t.Setenv("TASKFLOW_TEST_SESSION_DIR", sessionDir)
+
+	driver := `
+import plugin from "./plugin.mjs";
+
+const assert = (cond, msg) => { if (!cond) throw new Error("assert failed: " + msg); };
+
+const added = [];
+const editor = {
+  namespace: () => {},
+  add: (tool) => { added.push(tool); },
+  list: () => [...added],
+  get: (id) => added.find((tool) => "taskflow_" + tool.name === id),
+  update: () => {},
+  remove: () => {},
+};
+const byName = (name) => {
+  const tool = added.find((x) => x.name === name);
+  if (!tool) throw new Error("missing tool " + name);
+  return tool;
+};
+const ctx = {
+  options: { binaryPath: process.env.TASKFLOW_TEST_BINARY },
+  location: { directory: process.cwd(), project: { id: "test", directory: process.cwd(), canonical: process.cwd() } },
+  session: { get: async () => ({ location: { directory: process.env.TASKFLOW_TEST_SESSION_DIR } }) },
+  tool: { transform: async (cb) => { cb(editor); } },
+};
+await plugin.setup(ctx);
+
+const baseCtx = { sessionID: "ses_test", agent: "build", messageID: "msg_1", id: "call_1", signal: new AbortController().signal, progress: async () => {} };
+const content = "log-m6 plugin smoke test";
+
+const added2 = await byName("log_add").execute({ actor: "agent:test", content, category: "note" }, baseCtx);
+assert(added2.content.includes("\"status\":\"ok\""), "log_add output missing status ok: " + added2.content);
+assert(added2.content.includes("\"id\":\"log-"), "log_add output missing generated id: " + added2.content);
+
+const searched = await byName("log_search").execute({ query: "plugin" }, baseCtx);
+assert(searched.content.includes("\"entries\""), "log_search output missing entries: " + searched.content);
+assert(searched.content.includes("\"excerpt\""), "log_search output missing excerpt: " + searched.content);
+
+const tailed = await byName("log_tail").execute({ limit: 1 }, baseCtx);
+assert(tailed.content.includes("\"content\""), "log_tail output missing content: " + tailed.content);
+assert(tailed.content.includes(content), "log_tail output missing the synthetic content: " + tailed.content);
 
 console.log(JSON.stringify({ ok: true }));
 `

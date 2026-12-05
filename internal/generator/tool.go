@@ -6,6 +6,8 @@ import (
 	"strconv"
 	"strings"
 	"text/template"
+
+	"github.com/rwbaskette/taskflow/internal/db"
 )
 
 // ToolWrapperOptions contains options for tool wrapper generation
@@ -49,6 +51,10 @@ type ToolCommand struct {
 	// CLISubcommand is the subcommand passed to the binary (e.g. "list", "update").
 	// Defaults to Name if empty.
 	CLISubcommand string
+	// CLIPath, when non-empty, is the full CLI argument path passed before the
+	// JSON payload (e.g. []string{"log", "add"} -> ["log", "add", JSON.stringify(payload)]).
+	// When empty, CLISubcommand (or Name) is used as the single argument.
+	CLIPath []string
 	// FixedStatus, when non-empty, is serialised as a literal "status" field in
 	// the JSON payload sent to the binary.
 	FixedStatus string
@@ -56,7 +62,7 @@ type ToolCommand struct {
 
 // validSortKeys are the sort keys advertised by the list tools' sort_by
 // argument. It must match db.ValidSortKeys (internal/db/operations.go); the
-// list is duplicated here so the generator stays dependency-free.
+// list is duplicated here rather than importing the db package for it.
 var validSortKeys = []string{
 	"status",
 	"milestone",
@@ -67,6 +73,10 @@ var validSortKeys = []string{
 	"description",
 	"actor",
 }
+
+// validLogCategories is the category enum advertised by the log tools. It is
+// the same slice the CLI and database layers validate against (SPEC 6.2).
+var validLogCategories = db.ValidCategories
 
 // listFilterArgs holds the shared argument set for the five list commands
 // (list_all, list_blocked, list_done, list_status_in_progress,
@@ -178,6 +188,48 @@ func getToolCommands() []ToolCommand {
 				{Name: "description", Type: "string", Description: "New description to overwrite the existing description"},
 			},
 		},
+		{
+			Name:    "log_add",
+			CLIPath: []string{"log", "add"},
+			Description: "Append one process fact (build, test, error, decision, note) to the append-only project log. " +
+				"Do not log diffs or file contents; git stores those. Returns the generated id and created timestamp.",
+			Args: []ToolArg{
+				{Name: "actor", Type: "string", Description: "Actor identity, such as agent:tester or a model name", Required: true},
+				{Name: "content", Type: "string", Description: "Process fact to append; never include diffs or file contents", Required: true},
+				{Name: "category", Type: "string", Description: "Category: build, test, error, decision, or note. Defaults to note.", Enum: validLogCategories},
+				{Name: "task_id", Type: "string", Description: "Related task ID"},
+			},
+		},
+		{
+			Name:    "log_search",
+			CLIPath: []string{"log", "search"},
+			Description: "Search the append-only project log. Results are excerpts, capped at 100, and query terms are combined with AND. " +
+				"Do not log diffs or file contents; git stores those.",
+			Args: []ToolArg{
+				{Name: "query", Type: "string", Description: "Plain search terms; combined with AND"},
+				{Name: "category", Type: "string", Description: "Category: build, test, error, decision, or note. Defaults to note.", Enum: validLogCategories},
+				{Name: "task_id", Type: "string", Description: "Related task ID"},
+				{Name: "actor", Type: "string", Description: "Filter by actor"},
+				{Name: "since", Type: "string", Description: "Inclusive RFC3339 lower bound"},
+				{Name: "until", Type: "string", Description: "Inclusive RFC3339 upper bound"},
+				{Name: "limit", Type: "number", Description: "Maximum entries to return (default 20, max 100)", Minimum: "1"},
+				{Name: "offset", Type: "number", Description: "Entries to skip (default 0)", Minimum: "0"},
+			},
+		},
+		{
+			Name:    "log_tail",
+			CLIPath: []string{"log", "tail"},
+			Description: "Read the newest full entries from the append-only project log, capped at 100 and newest first. " +
+				"Do not log diffs or file contents; git stores those.",
+			Args: []ToolArg{
+				{Name: "limit", Type: "number", Description: "Maximum entries to return (default 10, max 100)", Minimum: "1"},
+				{Name: "category", Type: "string", Description: "Category: build, test, error, decision, or note. Defaults to note.", Enum: validLogCategories},
+				{Name: "task_id", Type: "string", Description: "Related task ID"},
+				{Name: "actor", Type: "string", Description: "Filter by actor"},
+				{Name: "since", Type: "string", Description: "Inclusive RFC3339 lower bound"},
+				{Name: "until", Type: "string", Description: "Inclusive RFC3339 upper bound"},
+			},
+		},
 	}
 }
 
@@ -219,12 +271,24 @@ var toolWrapperTmpl = template.Must(template.New("tool-wrapper").Funcs(template.
 		}
 		return "required: [" + strings.Join(names, ", ") + "],"
 	},
-	// cliSub returns the CLI subcommand for a command, falling back to Name.
-	"cliSub": func(cmd ToolCommand) string {
-		if cmd.CLISubcommand != "" {
-			return cmd.CLISubcommand
+	// cliArgs returns the complete JS argument array passed to runBinary: the
+	// command's CLI path (or the legacy single subcommand) followed by the
+	// stringified JSON payload.
+	"cliArgs": func(cmd ToolCommand) string {
+		var args []string
+		if len(cmd.CLIPath) > 0 {
+			for _, part := range cmd.CLIPath {
+				args = append(args, strconv.Quote(part))
+			}
+		} else {
+			sub := cmd.CLISubcommand
+			if sub == "" {
+				sub = cmd.Name
+			}
+			args = append(args, strconv.Quote(sub))
 		}
-		return cmd.Name
+		args = append(args, "JSON.stringify(payload)")
+		return "[" + strings.Join(args, ", ") + "]"
 	},
 }).Parse(`// Code generated by taskflow tool-wrapper for OpenCode 2.0. DO NOT EDIT.
 //
@@ -362,7 +426,7 @@ export default Plugin.define({
             status: "{{$cmd.FixedStatus}}",
 {{- end}}
           };
-          const result = await runBinary(binary, ["{{cliSub $cmd}}", JSON.stringify(payload)], { cwd: await directoryFor(context.sessionID), signal: context.signal });
+          const result = await runBinary(binary, {{cliArgs $cmd}}, { cwd: await directoryFor(context.sessionID), signal: context.signal });
           return { content: result };
         },
       });
