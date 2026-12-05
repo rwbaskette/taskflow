@@ -10,12 +10,7 @@ import (
 	"github.com/rwbaskette/taskflow/internal/anchor"
 
 	_ "modernc.org/sqlite"
-
-	_ "embed"
 )
-
-//go:embed schema.sql
-var embeddedSchema string
 
 // DB represents a database connection with connection pooling
 type DB struct {
@@ -61,18 +56,12 @@ func NewDB(dbPath string) (*DB, error) {
 		path: absPath,
 	}
 
-	// Only run DDL when the schema tables are not yet present, so read-only
-	// CLI invocations avoid acquiring SQLite schema write locks on startup.
-	var schemaReady bool
-	if err := conn.QueryRow(`SELECT COUNT(*) = 2 FROM sqlite_master WHERE type = 'table' AND name IN ('tasks', 'deleted_tasks')`).Scan(&schemaReady); err != nil {
+	// Run forward-only schema migrations. NewDB is the only entry point that
+	// runs DDL; the steady-state path performs no writes once user_version is
+	// current, so read-only CLI invocations avoid schema write locks.
+	if err := applyMigrations(conn, migrations); err != nil {
 		conn.Close()
-		return nil, fmt.Errorf("failed to inspect schema: %w", err)
-	}
-	if !schemaReady {
-		if _, err := conn.Exec(embeddedSchema); err != nil {
-			conn.Close()
-			return nil, fmt.Errorf("failed to execute schema: %w", err)
-		}
+		return nil, err
 	}
 
 	return database, nil

@@ -15,7 +15,25 @@ var (
 
 	// ErrNilDB is returned when a nil database connection is passed
 	ErrNilDB = errors.New("nil database connection")
+
+	// ErrFTS5Unavailable is returned when the SQLite driver cannot create the
+	// FTS5 virtual table. modernc.org/sqlite v1.50.1 provides FTS5; this
+	// sentinel guards against an unexpected driver change.
+	ErrFTS5Unavailable = errors.New("sqlite FTS5 support is unavailable")
 )
+
+// SchemaTooNewError is returned when the database was created by a newer
+// taskflow binary (its PRAGMA user_version is greater than the supported
+// version). This binary runs no DDL against a newer schema and never
+// downgrades it; the remedy is to upgrade the taskflow binary.
+type SchemaTooNewError struct {
+	Found     int
+	Supported int
+}
+
+func (e *SchemaTooNewError) Error() string {
+	return fmt.Sprintf("database schema version %d is newer than the supported version %d; upgrade the taskflow binary", e.Found, e.Supported)
+}
 
 // TaskNotFoundError wraps task ID for detailed error messaging
 type TaskNotFoundError struct {
