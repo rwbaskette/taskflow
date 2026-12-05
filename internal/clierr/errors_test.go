@@ -240,11 +240,65 @@ func TestInvalidStatusTransitionError(t *testing.T) {
 			if err.Error() != wantMsg {
 				t.Errorf("Error() = %q, want %q", err.Error(), wantMsg)
 			}
-			wantTask := map[string]string{"id": tt.taskID, "current_status": tt.currentStatus}
+			wantTask := map[string]interface{}{
+				"id":               tt.taskID,
+				"current_status":   tt.currentStatus,
+				"actor":            "",
+				"allowed_statuses": []string{"blocked"},
+			}
 			if !reflect.DeepEqual(err.Task, wantTask) {
 				t.Errorf("Task = %v, want %v", err.Task, wantTask)
 			}
 		})
+	}
+}
+
+func TestResourceConflictError(t *testing.T) {
+	conflict := map[string]interface{}{
+		"reason":           "version_mismatch",
+		"id":               "1",
+		"expected_version": int64(3),
+		"current_version":  int64(5),
+	}
+	err := ResourceConflictError("Task 1 changed since it was read (expected version 3, current version 5).", conflict)
+
+	if err.Code != ErrResourceConflict {
+		t.Errorf("Code = %v, want %v", err.Code, ErrResourceConflict)
+	}
+	if err.Conflict == nil || !reflect.DeepEqual(err.Conflict, conflict) {
+		t.Errorf("Conflict = %v, want %v", err.Conflict, conflict)
+	}
+	if err.Task != nil {
+		t.Errorf("Task = %v, want nil", err.Task)
+	}
+}
+
+func TestStatusTransitionError(t *testing.T) {
+	err := StatusTransitionError("1", "in_progress", "agent:a", []string{"todo"})
+
+	if err.Code != ErrInvalidStatusTransition {
+		t.Errorf("Code = %v, want %v", err.Code, ErrInvalidStatusTransition)
+	}
+	wantTask := map[string]interface{}{
+		"id":               "1",
+		"current_status":   "in_progress",
+		"actor":            "agent:a",
+		"allowed_statuses": []string{"todo"},
+	}
+	if !reflect.DeepEqual(err.Task, wantTask) {
+		t.Errorf("Task = %v, want %v", err.Task, wantTask)
+	}
+	if err.Message == "" {
+		t.Error("expected a default message")
+	}
+
+	withMessage := StatusTransitionErrorf("1", "in_progress", "agent:a", []string{"todo"},
+		"Task 1 is in 'in_progress' status and cannot be started. Only tasks in 'todo' status can be started.")
+	if withMessage.Message != "Task 1 is in 'in_progress' status and cannot be started. Only tasks in 'todo' status can be started." {
+		t.Errorf("Message = %q, want the explicit template", withMessage.Message)
+	}
+	if !reflect.DeepEqual(withMessage.Task, wantTask) {
+		t.Errorf("Task = %v, want %v", withMessage.Task, wantTask)
 	}
 }
 

@@ -3,6 +3,8 @@ package db
 import (
 	"errors"
 	"fmt"
+	"strings"
+	"time"
 )
 
 // Sentinels for database operations
@@ -77,6 +79,64 @@ type TaskNotBlockedError struct {
 
 func (e *TaskNotBlockedError) Error() string {
 	return fmt.Sprintf("task %q is in %q status, not blocked", e.ID, e.Status)
+}
+
+// VersionConflictError is returned when a conditional write supplies an
+// expected version that no longer matches the stored row.
+type VersionConflictError struct {
+	ID       string
+	Expected int64
+	Current  int64
+}
+
+func (e *VersionConflictError) Error() string {
+	return fmt.Sprintf("task %q changed since it was read (expected version %d, current version %d)", e.ID, e.Expected, e.Current)
+}
+
+// TaskStatusError is returned when a status-guarded write finds the task in a
+// status the operation does not accept. Status and Actor carry the stored
+// values and Allowed lists the source statuses the operation accepts, so the
+// service layer can produce an INVALID_STATUS_TRANSITION payload.
+type TaskStatusError struct {
+	ID      string
+	Status  string
+	Actor   string
+	Allowed []string
+}
+
+func (e *TaskStatusError) Error() string {
+	return fmt.Sprintf("task %q is in %q status; allowed source statuses: %s", e.ID, e.Status, strings.Join(e.Allowed, ", "))
+}
+
+// LeaseConflictError is returned when a lease-guarded write fails because the
+// caller is not the current owner or because the lease is absent or expired.
+// Reason is "owner_mismatch" or "lease_expired". Actor carries the stored
+// owner and LeaseUntil the stored lease (nil when the task is unleased), so
+// the service layer can produce a RESOURCE_CONFLICT payload.
+type LeaseConflictError struct {
+	ID         string
+	Reason     string
+	Actor      string
+	LeaseUntil *time.Time
+}
+
+func (e *LeaseConflictError) Error() string {
+	if e.Reason == "owner_mismatch" {
+		return fmt.Sprintf("task %q is leased by %q; only the lease owner can extend it", e.ID, e.Actor)
+	}
+	return fmt.Sprintf("task %q has an expired lease; reset it and start again", e.ID)
+}
+
+// RestoreConflictError is returned when restore finds a live row that already
+// uses the ID being restored. Reason is always "id_in_use"; the service layer
+// turns it into a RESOURCE_CONFLICT payload.
+type RestoreConflictError struct {
+	ID     string
+	Reason string
+}
+
+func (e *RestoreConflictError) Error() string {
+	return fmt.Sprintf("task %q already exists in tasks; delete it before restoring", e.ID)
 }
 
 // InvalidLogError wraps log validation errors, mirroring InvalidTaskError.

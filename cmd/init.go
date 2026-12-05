@@ -52,6 +52,43 @@ Recovery recipe for scattered databases:
 TASKFLOW_DIR still overrides everything: when set, init creates or opens
 $TASKFLOW_DIR/tasks.db and no anchor is written.`
 
+// initDocument is the init --format json success document.
+type initDocument struct {
+	Status    string `json:"status"`
+	Operation string `json:"operation"`
+	Action    string `json:"action"`
+	Anchor    string `json:"anchor,omitempty"`
+	DB        string `json:"db"`
+}
+
+// initP and initLn print init prose only in text mode; --format json emits a
+// single document instead.
+func initP(format string, args ...any) {
+	if !jsonOutput() {
+		fmt.Printf(format, args...)
+	}
+}
+
+func initLn(args ...any) {
+	if !jsonOutput() {
+		fmt.Println(args...)
+	}
+}
+
+// finishInit emits the init JSON document when the mode is JSON and exits 0.
+func finishInit(action, anchor, dbPath string) {
+	if jsonOutput() {
+		emitJSON(initDocument{
+			Status:    "ok",
+			Operation: "init",
+			Action:    action,
+			Anchor:    anchor,
+			DB:        dbPath,
+		})
+	}
+	os.Exit(0)
+}
+
 var initCmd = &cobra.Command{
 	Use:   "init",
 	Short: "Create or repair the .taskflow anchor for the current project",
@@ -82,8 +119,8 @@ func runInit(cmd *cobra.Command, args []string) {
 		}
 		dbPath := database.Path()
 		_ = database.Close()
-		fmt.Printf("db: %s\n", dbPath)
-		os.Exit(0)
+		initP("db: %s\n", dbPath)
+		finishInit("env", "", dbPath)
 	}
 
 	// (b) Anchor walk from the (symlink-resolved) cwd. This walk is the
@@ -103,7 +140,7 @@ func runInit(cmd *cobra.Command, args []string) {
 			pointerAtCwd := filepath.Dir(aerr.PointerPath) == start
 			if !pointerAtCwd && initForce {
 				createShadowAnchor(start, "shadow anchor created; the malformed pointer at "+
-					aerr.PointerPath+" is untouched")
+					aerr.PointerPath+" is untouched", "shadow_created")
 			}
 			printAnchorError(aerr)
 		default:
@@ -115,7 +152,7 @@ func runInit(cmd *cobra.Command, args []string) {
 	// (c) Anchor found; step e edge: --target given but an anchor already
 	// exists, so --target is ignored (step c behavior applies).
 	if initTarget != "" {
-		fmt.Printf("anchor already exists at %s; --target ignored\n", a.AnchorPath)
+		initP("anchor already exists at %s; --target ignored\n", a.AnchorPath)
 	}
 	runInitExisting(a, start)
 }
@@ -151,28 +188,35 @@ func runInitExisting(a *anchor.Anchor, start string) {
 		atCwd := a.AnchorPath == start
 
 		// Repair is additive: recreate a missing tasks.db (also under
-		// --force; --force never deletes a database).
+		// --force; --force never deletes a database). The pre-open stat
+		// distinguishes "repaired" from "exists" for the JSON action.
+		_, statErr := os.Stat(a.DBPath)
+		dbExisted := statErr == nil
 		if err := ensureDB(a.DBPath); err != nil {
 			fatal2(err)
 		}
 
-		fmt.Printf("anchor: %s\n", filepath.Join(a.AnchorPath, ".taskflow"))
-		fmt.Printf("db: %s\n", a.DBPath)
-
+		anchorPath := filepath.Join(a.AnchorPath, ".taskflow")
 		if atCwd {
-			// Report and exit (with or without --force: report-and-no-op on
-			// a directory anchor at the cwd).
-			os.Exit(0)
+			action := "repaired"
+			if dbExisted {
+				action = "exists"
+			}
+			initP("anchor: %s\n", anchorPath)
+			initP("db: %s\n", a.DBPath)
+			finishInit(action, anchorPath, a.DBPath)
 		}
 		if !initForce {
-			fmt.Printf("anchor already exists at %s; no new anchor created\n", a.AnchorPath)
-			fmt.Println("pass --force to create a shadow anchor at the current directory")
-			os.Exit(0)
+			initP("anchor: %s\n", anchorPath)
+			initP("db: %s\n", a.DBPath)
+			initP("anchor already exists at %s; no new anchor created\n", a.AnchorPath)
+			initLn("pass --force to create a shadow anchor at the current directory")
+			finishInit("exists", anchorPath, a.DBPath)
 		}
 		// Above the cwd with --force: shadow directory anchor at the cwd.
 		createShadowAnchor(start, "shadow anchor created; the outer anchor at "+
 			a.AnchorPath+" remains and is shadowed for all subdirectories below "+
-			filepath.Join(start, ".taskflow"))
+			filepath.Join(start, ".taskflow"), "shadow_created")
 
 	case anchor.KindPointer:
 		pointerAtCwd := a.AnchorPath == start
@@ -189,9 +233,9 @@ func runInitExisting(a *anchor.Anchor, start string) {
 			}
 			if pointerAtCwd {
 				if !initForce {
-					fmt.Printf("pointer anchor at %s\n", filepath.Join(a.AnchorPath, ".taskflow"))
-					fmt.Printf("db: %s\n", a.DBPath)
-					os.Exit(0)
+					initP("pointer anchor at %s\n", filepath.Join(a.AnchorPath, ".taskflow"))
+					initP("db: %s\n", a.DBPath)
+					finishInit("exists", filepath.Join(a.AnchorPath, ".taskflow"), a.DBPath)
 				}
 				// --force at the cwd: replace the pointer with a directory
 				// anchor; the pointer's target DB stays untouched. The
@@ -200,22 +244,23 @@ func runInitExisting(a *anchor.Anchor, start string) {
 				if err := replacePointerWithDirAnchor(a.AnchorPath, nil); err != nil {
 					fatal2(err)
 				}
-				fmt.Printf("anchor: %s\n", filepath.Join(a.AnchorPath, ".taskflow"))
-				fmt.Printf("db: %s\n", filepath.Join(a.AnchorPath, ".taskflow", "tasks.db"))
-				fmt.Println("pointer file replaced with a directory anchor; " +
+				initP("anchor: %s\n", filepath.Join(a.AnchorPath, ".taskflow"))
+				initP("db: %s\n", filepath.Join(a.AnchorPath, ".taskflow", "tasks.db"))
+				initLn("pointer file replaced with a directory anchor; " +
 					"the previous target database at " + a.DBPath + " is untouched")
-				return
+				finishInit("pointer_replaced", filepath.Join(a.AnchorPath, ".taskflow"),
+					filepath.Join(a.AnchorPath, ".taskflow", "tasks.db"))
 			}
 			// Pointer above the cwd.
 			if initForce {
 				createShadowAnchor(start, "shadow anchor created; the pointer at "+
-					filepath.Join(a.AnchorPath, ".taskflow")+" is untouched")
+					filepath.Join(a.AnchorPath, ".taskflow")+" is untouched", "shadow_created")
 			}
-			fmt.Printf("pointer anchor at %s\n", filepath.Join(a.AnchorPath, ".taskflow"))
-			fmt.Printf("db: %s\n", a.DBPath)
-			fmt.Printf("anchor already exists at %s; no new anchor created\n", a.AnchorPath)
-			fmt.Println("pass --force to create a shadow anchor at the current directory")
-			os.Exit(0)
+			initP("pointer anchor at %s\n", filepath.Join(a.AnchorPath, ".taskflow"))
+			initP("db: %s\n", a.DBPath)
+			initP("anchor already exists at %s; no new anchor created\n", a.AnchorPath)
+			initLn("pass --force to create a shadow anchor at the current directory")
+			finishInit("exists", filepath.Join(a.AnchorPath, ".taskflow"), a.DBPath)
 
 		case anchor.StatusDangling:
 			// --force with a dangling pointer ABOVE the cwd: create a shadow
@@ -223,16 +268,16 @@ func runInitExisting(a *anchor.Anchor, start string) {
 			// healing is local, so heal even under --force.
 			if !pointerAtCwd && initForce {
 				createShadowAnchor(start, "shadow anchor created; the dangling pointer at "+
-					filepath.Join(a.AnchorPath, ".taskflow")+" is untouched")
+					filepath.Join(a.AnchorPath, ".taskflow")+" is untouched", "shadow_created")
 			}
 			// Repair: create the DB at the anchor's DBPath. The pointer and
 			// the anchor stay untouched on failure.
 			if err := ensureDB(a.DBPath); err != nil {
 				fatal2(err)
 			}
-			fmt.Printf("pointer anchor at %s\n", filepath.Join(a.AnchorPath, ".taskflow"))
-			fmt.Printf("dangling pointer repaired; db: %s\n", a.DBPath)
-			os.Exit(0)
+			initP("pointer anchor at %s\n", filepath.Join(a.AnchorPath, ".taskflow"))
+			initP("dangling pointer repaired; db: %s\n", a.DBPath)
+			finishInit("pointer_repaired", filepath.Join(a.AnchorPath, ".taskflow"), a.DBPath)
 
 		default:
 			// Resolve never returns a malformed or wrong-type pointer as an
@@ -256,7 +301,7 @@ func runInitFresh(start string) {
 	// Default: refuse protected directories without --force.
 	refuseProtectedDir(start)
 
-	createShadowAnchor(start, "")
+	createShadowAnchor(start, "", "created")
 }
 
 // runInitTarget implements the --target branch of step (d): validate the
@@ -312,13 +357,13 @@ func runInitTarget(start, target string) {
 		// pointer and warn that it dangles until the target is creatable.
 		fmt.Fprintf(os.Stderr, "warning: pointer file %s written; it dangles until the target is creatable: %v\n", pointerPath, err)
 		fmt.Fprintln(os.Stderr, "remedy: run `taskflow init` again once the target is writable")
-		os.Exit(0)
+		finishInit("pointer_created", pointerPath, dbPath)
 	}
 	p := database.Path()
 	_ = database.Close()
-	fmt.Printf("pointer: %s\n", pointerPath)
-	fmt.Printf("db: %s\n", p)
-	os.Exit(0)
+	initP("pointer: %s\n", pointerPath)
+	initP("db: %s\n", p)
+	finishInit("pointer_created", pointerPath, p)
 }
 
 // createShadowAnchor creates a .taskflow directory anchor plus its database
@@ -326,19 +371,19 @@ func runInitTarget(start, target string) {
 // paths, and exits 0. On failure it exits 2 and nothing but the failed DB
 // creation is left behind, keeping the anchor site untouched (repair-failure
 // rule, design section 6).
-func createShadowAnchor(dir, note string) {
+func createShadowAnchor(dir, note, action string) {
 	database, err := db.NewDB(filepath.Join(dir, ".taskflow", "tasks.db"))
 	if err != nil {
 		fatal2(err)
 	}
 	dbPath := database.Path()
 	_ = database.Close()
-	fmt.Printf("anchor: %s\n", filepath.Join(dir, ".taskflow"))
-	fmt.Printf("db: %s\n", dbPath)
+	initP("anchor: %s\n", filepath.Join(dir, ".taskflow"))
+	initP("db: %s\n", dbPath)
 	if note != "" {
-		fmt.Println(note)
+		initLn(note)
 	}
-	os.Exit(0)
+	finishInit(action, filepath.Join(dir, ".taskflow"), dbPath)
 }
 
 // replacePointerWithDirAnchor implements the `init --force` pointer

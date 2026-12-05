@@ -1,6 +1,7 @@
 package generator
 
 import (
+	"reflect"
 	"strconv"
 	"strings"
 	"testing"
@@ -18,6 +19,39 @@ func generateToolWrapper(t *testing.T, opts *ToolWrapperOptions) string {
 		t.Fatalf("GenerateToolWrapper() unexpected error: %v", err)
 	}
 	return result
+}
+
+// wantToolNames is the 0.4.0 tool set (SPEC 12.1): the 0.3.0 set minus the five
+// list variants, plus the merged list, update, touch, restore, stats, and
+// doctor, with start repointed at the start command. The full tool name is the
+// "taskflow" namespace plus ToolCommand.Name.
+var wantToolNames = []string{
+	"taskflow_add",
+	"taskflow_update",
+	"taskflow_start",
+	"taskflow_touch",
+	"taskflow_complete",
+	"taskflow_block",
+	"taskflow_unblock",
+	"taskflow_delete",
+	"taskflow_restore",
+	"taskflow_list",
+	"taskflow_reset_timedout",
+	"taskflow_stats",
+	"taskflow_doctor",
+	"taskflow_log_add",
+	"taskflow_log_search",
+	"taskflow_log_tail",
+}
+
+// removedListTools are the five list registrations that the merged list tool
+// replaces. No string form of them may remain in the generated plugin.
+var removedListTools = []string{
+	"list_all",
+	"list_blocked",
+	"list_done",
+	"list_status_in_progress",
+	"list_status_todo",
 }
 
 func TestGenerateToolWrapper(t *testing.T) {
@@ -133,28 +167,90 @@ func TestGenerateToolWrapperToolBlockCounts(t *testing.T) {
 	}
 }
 
+func TestGenerateToolWrapperToolSet(t *testing.T) {
+	commands := getToolCommands()
+	if len(commands) != 16 {
+		t.Fatalf("getToolCommands() returned %d tools, want 16", len(commands))
+	}
+
+	// The declared tool set, in the documented order.
+	got := make([]string, len(commands))
+	for i, cmd := range commands {
+		got[i] = "taskflow_" + cmd.Name
+	}
+	if !reflect.DeepEqual(got, wantToolNames) {
+		t.Fatalf("getToolCommands() names = %v, want %v", got, wantToolNames)
+	}
+
+	// The same names must appear in the rendered plugin, in the same order.
+	result := generateToolWrapper(t, DefaultToolWrapperOptions())
+	previous := -1
+	for _, name := range wantToolNames {
+		short := strings.TrimPrefix(name, "taskflow_")
+		marker := `name: "` + short + `",`
+		at := strings.Index(result, marker)
+		if at < 0 {
+			t.Fatalf("GenerateToolWrapper() output missing tool %q", name)
+		}
+		if at < previous {
+			t.Errorf("GenerateToolWrapper() tool %q is out of order", name)
+		}
+		previous = at
+	}
+	if count := strings.Count(result, `name: "`); count != len(wantToolNames) {
+		t.Errorf("GenerateToolWrapper() name field count = %d, want %d", count, len(wantToolNames))
+	}
+
+	// The five removed list variants must not survive in any form.
+	for _, removed := range removedListTools {
+		for _, bad := range []string{removed, "taskflow_" + removed} {
+			if strings.Contains(result, bad) {
+				t.Errorf("GenerateToolWrapper() output must not contain %q", bad)
+			}
+		}
+		for _, cmd := range commands {
+			if cmd.Name == removed {
+				t.Errorf("getToolCommands() must not register %q", removed)
+			}
+		}
+	}
+	// "list" must not be one of the removed variants: it is the merged tool.
+	if count := strings.Count(result, `name: "list",`); count != 1 {
+		t.Errorf(`GenerateToolWrapper() name: "list" count = %d, want 1`, count)
+	}
+}
+
 func TestGenerateToolWrapperRequiredArrays(t *testing.T) {
 	result := generateToolWrapper(t, DefaultToolWrapperOptions())
 
-	// Exactly seven tools carry a required array: add, block, complete,
-	// delete, start, unblock, and log_add. The five list tools,
-	// reset_timedout, log_search, and log_tail have none.
-	if count := strings.Count(result, "required: ["); count != 7 {
-		t.Errorf("GenerateToolWrapper() required array count = %d, want 7", count)
+	// Ten tools carry a required array: add, update, start, touch, complete,
+	// block, unblock, delete, restore, and log_add. list, reset_timedout,
+	// stats, doctor, log_search, and log_tail carry none.
+	if count := strings.Count(result, "required: ["); count != 10 {
+		t.Errorf("GenerateToolWrapper() required array count = %d, want 10", count)
 	}
-	wantArrays := []string{
-		`required: ["id", "title", "description", "milestone"],`, // add
-		`required: ["id", "reason"],`,                            // block
-		`required: ["actor", "content"],`,                        // log_add
+	wantArrays := []struct {
+		pattern string
+		want    int
+	}{
+		{`required: ["id", "title", "description", "milestone"],`, 1}, // add
+		{`required: ["id"],`, 5},               // update, complete, unblock, delete, restore
+		{`required: ["id", "actor"],`, 2},      // start, touch
+		{`required: ["id", "reason"],`, 1},     // block
+		{`required: ["actor", "content"],`, 1}, // log_add
 	}
 	for _, want := range wantArrays {
-		if !strings.Contains(result, want) {
-			t.Errorf("GenerateToolWrapper() output missing: %s", want)
+		if count := strings.Count(result, want.pattern); count != want.want {
+			t.Errorf("GenerateToolWrapper() %q count = %d, want %d", want.pattern, count, want.want)
 		}
 	}
-	// complete, delete, start, and unblock each require only id.
-	if count := strings.Count(result, `required: ["id"],`); count != 4 {
-		t.Errorf(`GenerateToolWrapper() required: ["id"] count = %d, want 4`, count)
+
+	// Tools with no required argument must not carry a required line.
+	for _, name := range []string{"list", "reset_timedout", "stats", "doctor"} {
+		block := toolBlock(t, result, name)
+		if strings.Contains(block, "required: [") {
+			t.Errorf("%s block must not carry a required array", name)
+		}
 	}
 }
 
@@ -168,22 +264,26 @@ func TestGenerateToolWrapperJSONSchemaTyping(t *testing.T) {
 	if !strings.Contains(result, `{ type: "number"`) {
 		t.Error(`GenerateToolWrapper() output missing: { type: "number"`)
 	}
-
-	// sort_by carries the db.ValidSortKeys enum on each of the five list
-	// tools.
-	wantEnum := `enum: ["status", "milestone", "created", "updated", "id", "title", "description", "actor"]`
-	if count := strings.Count(result, wantEnum); count != 5 {
-		t.Errorf("GenerateToolWrapper() sort_by enum count = %d, want 5", count)
+	if !strings.Contains(result, `{ type: "array"`) {
+		t.Error(`GenerateToolWrapper() output missing: { type: "array"`)
 	}
 
-	// limit and offset use minimum 0 (2 args x 5 list tools, plus
-	// log_search's offset); reset_timedout's minutes, log_search's limit, and
-	// log_tail's limit use minimum 1.
-	if count := strings.Count(result, "minimum: 0"); count != 11 {
-		t.Errorf("GenerateToolWrapper() minimum: 0 count = %d, want 11", count)
+	// sort_by carries the db.ValidSortKeys enum, sprint included, on the one
+	// merged list tool.
+	wantEnum := `enum: ["status", "milestone", "sprint", "created", "updated", "id", "title", "description", "actor"]`
+	if count := strings.Count(result, wantEnum); count != 1 {
+		t.Errorf("GenerateToolWrapper() sort_by enum count = %d, want 1", count)
 	}
-	if count := strings.Count(result, "minimum: 1"); count != 3 {
-		t.Errorf("GenerateToolWrapper() minimum: 1 count = %d, want 3", count)
+
+	// minimum 0: list offset, log_search offset, and expected_version on
+	// update, start, and touch.
+	if count := strings.Count(result, "minimum: 0"); count != 5 {
+		t.Errorf("GenerateToolWrapper() minimum: 0 count = %d, want 5", count)
+	}
+	// minimum 1: list limit, start and touch lease_minutes, reset_timedout's
+	// minutes, log_search's limit, and log_tail's limit.
+	if count := strings.Count(result, "minimum: 1"); count != 6 {
+		t.Errorf("GenerateToolWrapper() minimum: 1 count = %d, want 6", count)
 	}
 
 	// The category enum is advertised on all three log tools and mirrors
@@ -191,6 +291,198 @@ func TestGenerateToolWrapperJSONSchemaTyping(t *testing.T) {
 	wantCategoryEnum := `enum: ["build", "test", "error", "decision", "note"]`
 	if count := strings.Count(result, wantCategoryEnum); count != 3 {
 		t.Errorf("GenerateToolWrapper() category enum count = %d, want 3", count)
+	}
+}
+
+func TestGenerateToolWrapperSortKeys(t *testing.T) {
+	want := []string{
+		"status",
+		"milestone",
+		"sprint",
+		"created",
+		"updated",
+		"id",
+		"title",
+		"description",
+		"actor",
+	}
+	if !reflect.DeepEqual(validSortKeys, want) {
+		t.Errorf("validSortKeys = %v, want %v", validSortKeys, want)
+	}
+}
+
+func TestGenerateToolWrapperListTool(t *testing.T) {
+	result := generateToolWrapper(t, DefaultToolWrapperOptions())
+	list := toolRegistration(t, result, "list")
+
+	// The merged list tool replaces the five list variants, with the exact
+	// documented description.
+	wantDescription := `description: "List tasks with optional filters. status is an array; omit it for all statuses, and use \"all\" only alone. limit defaults to 20 and is capped at 100.",`
+	if !strings.Contains(list, wantDescription) {
+		t.Errorf("list description missing %q", wantDescription)
+	}
+
+	// status is a JSON array of string enums (ToolArg.ArrayOf), the only
+	// array argument the template supports.
+	wantStatus := `status: { type: "array", items: { type: "string", enum: ["todo", "in_progress", "done", "blocked", "all"] },`
+	if !strings.Contains(list, wantStatus) {
+		t.Errorf("list status schema missing %q", wantStatus)
+	}
+	for _, value := range []string{"todo", "in_progress", "done", "blocked", "all"} {
+		if !strings.Contains(list, strconv.Quote(value)) {
+			t.Errorf("list status enum missing %q", value)
+		}
+	}
+
+	// Every list argument is optional, and each one reaches the payload.
+	wantArgs := []string{"status", "milestone", "sprint", "actor", "block_reason", "query", "sort_by", "limit", "offset"}
+	if count := strings.Count(list, "            "); count == 0 {
+		t.Error("list block has no properties")
+	}
+	for _, arg := range wantArgs {
+		if !strings.Contains(list, "            "+arg+": ") {
+			t.Errorf("list block missing property %q", arg)
+		}
+		if !strings.Contains(list, "            "+arg+": args."+arg+",") {
+			t.Errorf("list block missing payload field %q", arg)
+		}
+	}
+
+	// deleted is not a tool argument: the template supports only string,
+	// number, enum, and array arguments.
+	if strings.Contains(list, "deleted") {
+		t.Error("list must not advertise a deleted argument")
+	}
+}
+
+func TestGenerateToolWrapperUpdateTool(t *testing.T) {
+	result := generateToolWrapper(t, DefaultToolWrapperOptions())
+	update := toolRegistration(t, result, "update")
+
+	if !strings.Contains(update, `required: ["id"],`) {
+		t.Error(`update block missing exact required list: required: ["id"],`)
+	}
+	// The status argument advertises only the four canonical statuses.
+	wantStatusEnum := `status: { type: "string", enum: ["todo", "in_progress", "done", "blocked"],`
+	if !strings.Contains(update, wantStatusEnum) {
+		t.Errorf("update status enum missing %q", wantStatusEnum)
+	}
+	// expected_version is an optional number.
+	if !strings.Contains(update, `expected_version: { type: "number", minimum: 0,`) {
+		t.Error("update block missing the optional expected_version number argument")
+	}
+	// The description states the at-least-one-field rule and the error code.
+	for _, phrase := range []string{
+		"At least one of title, description, status, milestone, sprint, actor, or expected_version",
+		"MISSING_ARGUMENT",
+		"id-only call fails",
+	} {
+		if !strings.Contains(update, phrase) {
+			t.Errorf("update description missing %q", phrase)
+		}
+	}
+	// update maps to the update command, not to start.
+	if !strings.Contains(update, `["update", JSON.stringify(payload)]`) {
+		t.Error("update block must call the update command")
+	}
+}
+
+func TestGenerateToolWrapperNewTaskTools(t *testing.T) {
+	result := generateToolWrapper(t, DefaultToolWrapperOptions())
+
+	tests := []struct {
+		name        string
+		description string
+		required    string
+		cliPath     string
+		args        []string
+	}{
+		{
+			name:        "start",
+			description: "Claim a todo task atomically and set a lease. Requires actor; fails if another agent already started the task.",
+			required:    `required: ["id", "actor"],`,
+			cliPath:     `["start", JSON.stringify(payload)]`,
+			args:        []string{"id", "actor", "lease_minutes", "expected_version"},
+		},
+		{
+			name:        "touch",
+			description: "Extend the lease on an in-progress task. Only the current owner can touch it.",
+			required:    `required: ["id", "actor"],`,
+			cliPath:     `["touch", JSON.stringify(payload)]`,
+			args:        []string{"id", "actor", "lease_minutes", "expected_version"},
+		},
+		{
+			name:        "restore",
+			description: "Restore a soft-deleted task. Fails if the ID is already in use.",
+			required:    `required: ["id"],`,
+			cliPath:     `["restore", JSON.stringify(payload)]`,
+			args:        []string{"id"},
+		},
+		{
+			name:        "stats",
+			description: "Show task, log, database, and usage counts. Read-only.",
+			required:    "",
+			cliPath:     `["stats", JSON.stringify(payload)]`,
+			args:        nil,
+		},
+		{
+			name:        "doctor",
+			description: "Check anchor, database integrity, schema version, and index health. Read-only.",
+			required:    "",
+			cliPath:     `["doctor", JSON.stringify(payload)]`,
+			args:        nil,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			block := toolRegistration(t, result, tt.name)
+			if !strings.Contains(block, `description: `+strconv.Quote(tt.description)+`,`) {
+				t.Errorf("%s description missing %q", tt.name, tt.description)
+			}
+			if tt.required == "" {
+				if strings.Contains(block, "required: [") {
+					t.Errorf("%s block must not carry a required array", tt.name)
+				}
+			} else if !strings.Contains(block, tt.required) {
+				t.Errorf("%s block missing %q", tt.name, tt.required)
+			}
+			if !strings.Contains(block, tt.cliPath) {
+				t.Errorf("%s block missing CLI path %q", tt.name, tt.cliPath)
+			}
+			for _, arg := range tt.args {
+				if !strings.Contains(block, "            "+arg+": args."+arg+",") {
+					t.Errorf("%s block missing payload field %q", tt.name, arg)
+				}
+			}
+			if len(tt.args) == 0 {
+				// Empty properties, no required line, additionalProperties
+				// stays.
+				if !strings.Contains(block, "properties: {\n          },") {
+					t.Errorf("%s block must have empty properties", tt.name)
+				}
+			}
+		})
+	}
+
+	// start maps to the start command, never to update with a fixed status.
+	start := toolRegistration(t, result, "start")
+	if strings.Contains(start, `["update", JSON.stringify(payload)]`) {
+		t.Error("start must not map to the update command")
+	}
+}
+
+func TestGenerateToolWrapperEnvBlock(t *testing.T) {
+	result := generateToolWrapper(t, DefaultToolWrapperOptions())
+
+	want := `env: { ...process.env, TASKFLOW_CLIENT: "plugin", TASKFLOW_FORMAT: "json" },`
+	if count := strings.Count(result, want); count != 1 {
+		t.Errorf("GenerateToolWrapper() env block count = %d, want 1", count)
+	}
+	// The block belongs to the execFile options, next to the spawn settings.
+	options := "      cwd: options.cwd,\n      signal: options.signal,\n      " + want + "\n    }, (err, stdout, stderr) => {"
+	if !strings.Contains(result, options) {
+		t.Error("the env block must sit in the execFile options of runBinary")
 	}
 }
 
@@ -314,19 +606,24 @@ func TestGenerateToolWrapperCustomBinaryVersionCheck(t *testing.T) {
 func TestGenerateToolWrapperSubcommands(t *testing.T) {
 	result := generateToolWrapper(t, DefaultToolWrapperOptions())
 
-	// The five list tools share the "list" subcommand; every other tool maps
-	// to its own CLI subcommand.
-	if count := strings.Count(result, `["list", JSON.stringify(payload)]`); count != 5 {
-		t.Errorf(`GenerateToolWrapper() ["list", ...] count = %d, want 5`, count)
+	// One merged list tool maps to the "list" subcommand; every other tool
+	// maps to its own CLI subcommand.
+	if count := strings.Count(result, `["list", JSON.stringify(payload)]`); count != 1 {
+		t.Errorf(`GenerateToolWrapper() ["list", ...] count = %d, want 1`, count)
 	}
 	singles := []string{
-		`["reset-timedout", JSON.stringify(payload)]`,
-		`["update", JSON.stringify(payload)]`,
-		`["unblock", JSON.stringify(payload)]`,
 		`["add", JSON.stringify(payload)]`,
-		`["block", JSON.stringify(payload)]`,
+		`["update", JSON.stringify(payload)]`,
+		`["start", JSON.stringify(payload)]`,
+		`["touch", JSON.stringify(payload)]`,
 		`["complete", JSON.stringify(payload)]`,
+		`["block", JSON.stringify(payload)]`,
+		`["unblock", JSON.stringify(payload)]`,
 		`["delete", JSON.stringify(payload)]`,
+		`["restore", JSON.stringify(payload)]`,
+		`["reset-timedout", JSON.stringify(payload)]`,
+		`["stats", JSON.stringify(payload)]`,
+		`["doctor", JSON.stringify(payload)]`,
 	}
 	for _, want := range singles {
 		if count := strings.Count(result, want); count != 1 {
@@ -351,59 +648,30 @@ func TestGenerateToolWrapperSubcommands(t *testing.T) {
 	}
 }
 
-func TestGenerateToolWrapperFixedStatuses(t *testing.T) {
-	result := generateToolWrapper(t, DefaultToolWrapperOptions())
-
-	// Fixed payload statuses: one per filtered list tool, plus start's
-	// in_progress (so in_progress counts twice).
-	statusCounts := []struct {
-		pattern string
-		want    int
-	}{
-		{`status: "blocked"`, 1},
-		{`status: "done"`, 1},
-		{`status: "in_progress"`, 2},
-		{`status: "todo"`, 1},
-	}
-	for _, sc := range statusCounts {
-		if count := strings.Count(result, sc.pattern); count != sc.want {
-			t.Errorf("GenerateToolWrapper() %q count = %d, want %d", sc.pattern, count, sc.want)
+func TestGenerateToolWrapperNoFixedStatuses(t *testing.T) {
+	// The filtered list_* tools are gone, and start now uses the start
+	// command, so no tool needs FixedStatus any more.
+	for _, cmd := range getToolCommands() {
+		if cmd.FixedStatus != "" {
+			t.Errorf("tool %q must not set FixedStatus, got %q", cmd.Name, cmd.FixedStatus)
 		}
+	}
+
+	result := generateToolWrapper(t, DefaultToolWrapperOptions())
+	if count := strings.Count(result, `status: "`); count != 0 {
+		t.Errorf("GenerateToolWrapper() fixed status payload count = %d, want 0", count)
 	}
 }
 
 func TestGenerateToolWrapperToolNames(t *testing.T) {
+	// Names keep their underscores (reset_timedout, block_reason), and every
+	// documented tool appears exactly once as a name field.
 	result := generateToolWrapper(t, DefaultToolWrapperOptions())
-
-	// Every tool name, with underscores preserved (reset_timedout).
-	commandNames := []string{
-		"add",
-		"block",
-		"complete",
-		"delete",
-		"list_all",
-		"list_blocked",
-		"list_done",
-		"list_status_in_progress",
-		"list_status_todo",
-		"reset_timedout",
-		"start",
-		"unblock",
-		"log_add",
-		"log_search",
-		"log_tail",
-	}
-	for _, name := range commandNames {
-		pattern := `name: "` + name + `"`
-		if !strings.Contains(result, pattern) {
-			t.Errorf("GenerateToolWrapper() output missing: %s", pattern)
+	for _, name := range wantToolNames {
+		pattern := `name: "` + strings.TrimPrefix(name, "taskflow_") + `"`
+		if count := strings.Count(result, pattern); count != 1 {
+			t.Errorf("GenerateToolWrapper() %q count = %d, want 1", pattern, count)
 		}
-	}
-
-	// Fifteen tool name fields; the namespace registration uses the
-	// NAMESPACE constant, so it carries no quoted name field.
-	if count := strings.Count(result, `name: "`); count != len(commandNames) {
-		t.Errorf("GenerateToolWrapper() name field count = %d, want %d", count, len(commandNames))
 	}
 }
 
@@ -411,18 +679,19 @@ func TestGenerateToolWrapperContainsDescription(t *testing.T) {
 	result := generateToolWrapper(t, DefaultToolWrapperOptions())
 
 	descriptions := []string{
-		"Add a new task to the task list",
-		"Block a task by providing its ID and a reason",
-		"Mark a task as completed",
+		"Add a task to the project",
+		"Update a task. At least one of title, description, status, milestone, sprint, actor, or expected_version",
+		"Claim a todo task atomically and set a lease",
+		"Extend the lease on an in-progress task",
+		"Mark a task as done",
+		"Block a task with a reason",
+		"Unblock a task, moving it from blocked back to todo",
 		"Soft delete a task",
-		"List all tasks",
-		"List blocked tasks",
-		"List completed tasks",
-		"List in-progress tasks",
-		"List todo tasks",
+		"Restore a soft-deleted task. Fails if the ID is already in use",
+		"List tasks with optional filters",
 		"Reset timed out tasks to todo status",
-		"Start working on a task",
-		"Unblock a previously blocked task",
+		"Show task, log, database, and usage counts. Read-only",
+		"Check anchor, database integrity, schema version, and index health. Read-only",
 		"Append one process fact",
 		"Search the append-only project log",
 		"Read the newest full entries",
@@ -451,6 +720,29 @@ func toolBlock(t *testing.T, source, name string) string {
 		t.Fatalf("tool %q block has no closing editor.add call", name)
 	}
 	return rest[:end]
+}
+
+// toolRegistration returns the complete generated editor.add call for one
+// tool, from the "editor.add({" line through the closing "});" line. Its
+// length is the tool's context cost in bytes.
+func toolRegistration(t *testing.T, source, name string) string {
+	t.Helper()
+	marker := `name: "` + name + `",`
+	nameAt := strings.Index(source, marker)
+	if nameAt < 0 {
+		t.Fatalf("tool %q not found in generated output", name)
+	}
+	start := strings.LastIndex(source[:nameAt], "      editor.add({")
+	if start < 0 {
+		t.Fatalf("tool %q has no opening editor.add call", name)
+	}
+	rest := source[start:]
+	const closing = "\n      });"
+	end := strings.Index(rest, closing)
+	if end < 0 {
+		t.Fatalf("tool %q block has no closing editor.add call", name)
+	}
+	return rest[:end+len(closing)]
 }
 
 func TestGenerateToolWrapperLogTools(t *testing.T) {
@@ -565,7 +857,7 @@ func TestGenerateToolWrapperLogTools(t *testing.T) {
 
 func TestGenerateToolWrapperEmbeddedVersionMatchesPackageVersion(t *testing.T) {
 	// This test pins the release: the plugin template and VERSION must move
-	// together (SPEC 11.3).
+	// together (SPEC 12.3).
 	if version.Version != "0.3.0" {
 		t.Fatalf("version.Version = %q, want 0.3.0", version.Version)
 	}
@@ -577,14 +869,36 @@ func TestGenerateToolWrapperEmbeddedVersionMatchesPackageVersion(t *testing.T) {
 	}
 }
 
+func TestGenerateToolWrapperByteBudget(t *testing.T) {
+	// The 0.3.0 plugin was 22,746 bytes with 15 tools; the 16-tool 0.3.0-era
+	// set must not be larger (SPEC 12.2). The merged list registration must
+	// stay within 2,000 bytes.
+	const (
+		wantMaxPluginBytes = 22746
+		wantMaxListBytes   = 2000
+	)
+
+	result := generateToolWrapper(t, &ToolWrapperOptions{BinaryPath: "taskflow", Version: version.Version})
+	list := toolRegistration(t, result, "list")
+	t.Logf("rendered plugin = %d bytes; merged taskflow_list registration = %d bytes; tools = %d",
+		len(result), len(list), len(getToolCommands()))
+
+	if len(list) > wantMaxListBytes {
+		t.Errorf("merged taskflow_list registration = %d bytes, want <= %d", len(list), wantMaxListBytes)
+	}
+	if len(result) > wantMaxPluginBytes {
+		t.Errorf("rendered plugin = %d bytes, want <= %d", len(result), wantMaxPluginBytes)
+	}
+}
+
 func TestGenerateToolWrapperDoesNotAdvertiseAllOrListIDKnobs(t *testing.T) {
-	// cmd/list.go accepts an "all" status and an "id" filter, but the
-	// generated plugin must not advertise either: the filtered list_* tools
-	// and the individual task tools cover those cases.
+	// list accepts an "all" status value inside the status array, but no
+	// boolean "all" argument and no per-task "id" filter: the individual task
+	// tools cover those cases.
 	result := generateToolWrapper(t, DefaultToolWrapperOptions())
 
 	if strings.Contains(result, "Show all tasks including completed") {
-		t.Error(`GenerateToolWrapper() output must not advertise the removed "all" list parameter`)
+		t.Error(`GenerateToolWrapper() output must not advertise a separate "all" list parameter`)
 	}
 	if strings.Contains(result, "args.all") {
 		t.Error("GenerateToolWrapper() output must not reference args.all in a payload")
@@ -595,15 +909,21 @@ func TestGenerateToolWrapperDoesNotAdvertiseAllOrListIDKnobs(t *testing.T) {
 	if strings.Contains(result, "specific task") {
 		t.Error("GenerateToolWrapper() output must not advertise a get-task-by-id list knob")
 	}
-
-	// id: args.id belongs only to add, block, complete, delete, start, and
-	// unblock - never to a list payload.
-	if count := strings.Count(result, "id: args.id"); count != 6 {
-		t.Errorf("GenerateToolWrapper() id: args.id count = %d, want 6", count)
+	if !strings.Contains(result, `enum: ["todo", "in_progress", "done", "blocked", "all"]`) {
+		t.Error(`GenerateToolWrapper() output must advertise "all" only inside the status array enum`)
 	}
-	// The sort knob is advertised on the list tools instead.
-	if count := strings.Count(result, "sort_by: args.sort_by"); count != 5 {
-		t.Errorf("GenerateToolWrapper() sort_by: args.sort_by count = %d, want 5", count)
+
+	// id: args.id belongs to add, update, start, touch, complete, block,
+	// unblock, delete, and restore - never to a list payload.
+	if count := strings.Count(result, "id: args.id"); count != 9 {
+		t.Errorf("GenerateToolWrapper() id: args.id count = %d, want 9", count)
+	}
+	// The sort knob is advertised once, on the merged list tool.
+	if count := strings.Count(result, "sort_by: args.sort_by"); count != 1 {
+		t.Errorf("GenerateToolWrapper() sort_by: args.sort_by count = %d, want 1", count)
+	}
+	if strings.Contains(toolRegistration(t, result, "list"), "id: args.id") {
+		t.Error("list payload must not carry an id field")
 	}
 }
 

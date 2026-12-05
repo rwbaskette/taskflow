@@ -12,6 +12,10 @@ var versionCmd = &cobra.Command{
 	Short: "Print the taskflow version",
 	Args:  cobra.NoArgs,
 	Run: func(cmd *cobra.Command, args []string) {
+		if jsonOutput() {
+			emitJSON(map[string]string{"version": version.Version})
+			return
+		}
 		fmt.Fprintf(cmd.OutOrStdout(), "taskflow version %s\n", version.Version)
 	},
 }

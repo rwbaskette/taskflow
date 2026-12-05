@@ -2,6 +2,7 @@ package db
 
 import (
 	"errors"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -251,7 +252,7 @@ func TestUpdateTask(t *testing.T) {
 			Actor:       "user-2",
 		}
 
-		err := db.UpdateTask(task)
+		err := db.UpdateTask(task, nil)
 		if err != nil {
 			t.Fatalf("UpdateTask failed: %v", err)
 		}
@@ -279,7 +280,7 @@ func TestUpdateTask(t *testing.T) {
 			Status: "todo",
 		}
 
-		err := db.UpdateTask(task)
+		err := db.UpdateTask(task, nil)
 		if err == nil {
 			t.Fatal("expected error for nonexistent task")
 		}
@@ -287,7 +288,7 @@ func TestUpdateTask(t *testing.T) {
 	})
 
 	t.Run("nil task", func(t *testing.T) {
-		err := db.UpdateTask(nil)
+		err := db.UpdateTask(nil, nil)
 		if err == nil {
 			t.Fatal("expected error for nil task")
 		}
@@ -303,7 +304,7 @@ func TestUpdateTask(t *testing.T) {
 			Status: "todo",
 		}
 
-		err := db.UpdateTask(task)
+		err := db.UpdateTask(task, nil)
 		if err == nil {
 			t.Fatal("expected error for empty ID")
 		}
@@ -317,7 +318,7 @@ func TestUpdateTask(t *testing.T) {
 			Status: "invalid",
 		}
 
-		err := db.UpdateTask(task)
+		err := db.UpdateTask(task, nil)
 		if err == nil {
 			t.Fatal("expected error for invalid status")
 		}
@@ -338,7 +339,7 @@ func TestUpdateTask(t *testing.T) {
 			Status: "done",
 		}
 
-		err := db.UpdateTask(task)
+		err := db.UpdateTask(task, nil)
 		if err != nil {
 			t.Fatalf("UpdateTask failed: %v", err)
 		}
@@ -451,7 +452,7 @@ func TestListTasks(t *testing.T) {
 	})
 
 	t.Run("filter by status", func(t *testing.T) {
-		result, err := db.ListTasks(TaskFilter{Status: "todo"})
+		result, err := db.ListTasks(TaskFilter{Statuses: []string{"todo"}})
 		if err != nil {
 			t.Fatalf("ListTasks failed: %v", err)
 		}
@@ -579,7 +580,7 @@ func TestCountTasks(t *testing.T) {
 	})
 
 	t.Run("count with status filter", func(t *testing.T) {
-		count, err := db.CountTasks(TaskFilter{Status: "todo"})
+		count, err := db.CountTasks(TaskFilter{Statuses: []string{"todo"}})
 		if err != nil {
 			t.Fatalf("CountTasks failed: %v", err)
 		}
@@ -609,7 +610,7 @@ func TestCountTasks(t *testing.T) {
 	})
 
 	t.Run("count with combined filters", func(t *testing.T) {
-		count, err := db.CountTasks(TaskFilter{Milestone: "m1", Status: "todo", Actor: "user-1"})
+		count, err := db.CountTasks(TaskFilter{Milestone: "m1", Statuses: []string{"todo"}, Actor: "user-1"})
 		if err != nil {
 			t.Fatalf("CountTasks failed: %v", err)
 		}
@@ -644,7 +645,7 @@ func TestUnblockTask(t *testing.T) {
 		})
 
 		// Unblock without a new description
-		task, err := db.UnblockTask("unblock-success", "")
+		task, err := db.UnblockTask("unblock-success", "", nil)
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -680,7 +681,7 @@ func TestUnblockTask(t *testing.T) {
 		})
 
 		newDesc := "New description after unblock"
-		task, err := db.UnblockTask("unblock-desc", newDesc)
+		task, err := db.UnblockTask("unblock-desc", newDesc, nil)
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -709,7 +710,7 @@ func TestUnblockTask(t *testing.T) {
 			Description: "Preserve me",
 		})
 
-		task, err := db.UnblockTask("unblock-empty-desc", "")
+		task, err := db.UnblockTask("unblock-empty-desc", "", nil)
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -726,7 +727,7 @@ func TestUnblockTask(t *testing.T) {
 			Status: "todo",
 		})
 
-		_, err := db.UnblockTask("unblock-not-blocked", "")
+		_, err := db.UnblockTask("unblock-not-blocked", "", nil)
 		if err == nil {
 			t.Fatal("expected error when unblocking a non-blocked task")
 		}
@@ -763,7 +764,7 @@ func TestUnblockTask(t *testing.T) {
 			Status: "done",
 		})
 
-		_, err := db.UnblockTask("unblock-done", "")
+		_, err := db.UnblockTask("unblock-done", "", nil)
 		if err == nil {
 			t.Fatal("expected error when unblocking a done task")
 		}
@@ -790,7 +791,7 @@ func TestUnblockTask(t *testing.T) {
 			Status: "in_progress",
 		})
 
-		_, err := db.UnblockTask("unblock-inprogress", "")
+		_, err := db.UnblockTask("unblock-inprogress", "", nil)
 		if err == nil {
 			t.Fatal("expected error when unblocking an in_progress task")
 		}
@@ -811,34 +812,34 @@ func TestUnblockTask(t *testing.T) {
 	})
 
 	t.Run("unblock non-existent task returns TaskNotFoundError", func(t *testing.T) {
-		_, err := db.UnblockTask("nonexistent-task", "")
+		_, err := db.UnblockTask("nonexistent-task", "", nil)
 		if err == nil {
 			t.Fatal("expected error when unblocking a non-existent task")
 		}
 		assertTaskNotFound(t, err)
 	})
 
-	t.Run("unblock clears blocked_by to NULL", func(t *testing.T) {
-		// Create a task with blocked_by set
+	t.Run("unblock clears block_reasons to NULL", func(t *testing.T) {
+		// Create a task with block_reasons set
 		db.CreateTask(&Task{
-			ID:        "unblock-clear-blockedby",
-			Title:     "Blocked By Task",
-			Status:    "blocked",
-			BlockedBy: []string{"dep-1"},
+			ID:           "unblock-clear-blockedby",
+			Title:        "Blocked By Task",
+			Status:       "blocked",
+			BlockReasons: []string{"dep-1"},
 		})
 
-		if _, err := db.UnblockTask("unblock-clear-blockedby", ""); err != nil {
+		if _, err := db.UnblockTask("unblock-clear-blockedby", "", nil); err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
 
-		// Read the raw database record to verify blocked_by is NULL
+		// Read the raw database record to verify block_reasons is NULL
 		var blockedByStr *string
-		err := db.conn.QueryRow("SELECT blocked_by FROM tasks WHERE id = ?", "unblock-clear-blockedby").Scan(&blockedByStr)
+		err := db.conn.QueryRow("SELECT block_reasons FROM tasks WHERE id = ?", "unblock-clear-blockedby").Scan(&blockedByStr)
 		if err != nil {
-			t.Fatalf("failed to read raw blocked_by: %v", err)
+			t.Fatalf("failed to read raw block_reasons: %v", err)
 		}
 		if blockedByStr != nil {
-			t.Errorf("expected blocked_by to be NULL, got %q", *blockedByStr)
+			t.Errorf("expected block_reasons to be NULL, got %q", *blockedByStr)
 		}
 	})
 
@@ -856,7 +857,7 @@ func TestUnblockTask(t *testing.T) {
 		// Wait to ensure time difference
 		time.Sleep(10 * time.Millisecond)
 
-		task, err := db.UnblockTask("unblock-timestamp", "")
+		task, err := db.UnblockTask("unblock-timestamp", "", nil)
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -875,12 +876,12 @@ func TestUnblockTask(t *testing.T) {
 		})
 
 		// First unblock should succeed
-		if _, err := db.UnblockTask("unblock-idempotent", ""); err != nil {
+		if _, err := db.UnblockTask("unblock-idempotent", "", nil); err != nil {
 			t.Fatalf("first unblock failed: %v", err)
 		}
 
 		// Second unblock should fail (task is now in todo status)
-		_, err := db.UnblockTask("unblock-idempotent", "")
+		_, err := db.UnblockTask("unblock-idempotent", "", nil)
 		if err == nil {
 			t.Fatal("expected error on second unblock")
 		}
@@ -897,7 +898,7 @@ func TestUnblockTask(t *testing.T) {
 	})
 
 	t.Run("unblock with empty id fails", func(t *testing.T) {
-		_, err := db.UnblockTask("", "")
+		_, err := db.UnblockTask("", "", nil)
 		if err == nil {
 			t.Fatal("expected error for empty id")
 		}
@@ -908,7 +909,7 @@ func TestUnblockTask(t *testing.T) {
 
 	t.Run("unblock nil db fails", func(t *testing.T) {
 		var nilDB *DB
-		_, err := nilDB.UnblockTask("test", "")
+		_, err := nilDB.UnblockTask("test", "", nil)
 		if err == nil {
 			t.Fatal("expected error for nil db")
 		}
@@ -923,7 +924,7 @@ func TestUnblockTask(t *testing.T) {
 // error from ReadTask, never as a zero-time task. SoftDeleteTask copies the
 // row verbatim via INSERT..SELECT without a pre-read parse, so it succeeds
 // and removes the row. The corrupt rows fill every nullable column so the
-// row-level Scan succeeds and the failure lands in the timestamp/blocked_by
+// row-level Scan succeeds and the failure lands in the timestamp/block_reasons
 // parse, not the scan.
 func TestCorruptTimestampTask(t *testing.T) {
 	database := setupTestDB(t)
@@ -943,19 +944,19 @@ func TestCorruptTimestampTask(t *testing.T) {
 		t.Errorf("SoftDeleteTask: expected success (verbatim copy, no parse), got %v", err)
 	}
 
-	// Corrupt blocked_by with valid timestamps must also surface as an
+	// Corrupt block_reasons with valid timestamps must also surface as an
 	// error: only SQL NULL or the empty string mean "no blockers".
 	_, err = database.conn.Exec(
-		`INSERT INTO tasks (id, milestone, sprint, title, description, status, actor, blocked_by, created, last_updated)
-		 VALUES ('corrupt-2', 'm', 's', 'Corrupt blocked_by', 'd', 'todo', 'a', 'not-json', ?, ?)`,
+		`INSERT INTO tasks (id, milestone, sprint, title, description, status, actor, block_reasons, created, last_updated)
+		 VALUES ('corrupt-2', 'm', 's', 'Corrupt block_reasons', 'd', 'todo', 'a', 'not-json', ?, ?)`,
 		time.Now().UTC().Format(time.RFC3339),
 		time.Now().UTC().Format(time.RFC3339))
 	if err != nil {
-		t.Fatalf("failed to insert corrupt blocked_by row: %v", err)
+		t.Fatalf("failed to insert corrupt block_reasons row: %v", err)
 	}
 
-	if _, err := database.ReadTask("corrupt-2"); !strings.Contains(err.Error(), "parse blocked_by") {
-		t.Errorf("ReadTask: expected a blocked_by parse error, got %v", err)
+	if _, err := database.ReadTask("corrupt-2"); !strings.Contains(err.Error(), "parse block_reasons") {
+		t.Errorf("ReadTask: expected a block_reasons parse error, got %v", err)
 	}
 }
 
@@ -1033,7 +1034,8 @@ func TestResetTimedOutTasks_GuardsConcurrentUpdate(t *testing.T) {
 		t.Fatalf("CreateTask: %v", err)
 	}
 
-	results, err := database.ResetTimedOutTasks(time.Now().UTC().Add(-30 * time.Minute))
+	now := time.Now().UTC()
+	results, err := database.ResetTimedOutTasks(now, now.Add(-30*time.Minute))
 	if err != nil {
 		t.Fatalf("ResetTimedOutTasks: %v", err)
 	}
@@ -1046,5 +1048,180 @@ func TestResetTimedOutTasks_GuardsConcurrentUpdate(t *testing.T) {
 	}
 	if got.Status != "done" {
 		t.Errorf("status = %q, want 'done'", got.Status)
+	}
+}
+
+// TestUpdateTask_BumpsVersionOnEveryWrite proves add stores version 0 and every
+// successful update increments the stored version by exactly one.
+func TestUpdateTask_BumpsVersionOnEveryWrite(t *testing.T) {
+	database := setupTestDB(t)
+	defer teardownTestDB(t, database)
+
+	if err := database.CreateTask(&Task{ID: "versioned", Title: "Versioned", Status: "todo"}); err != nil {
+		t.Fatalf("CreateTask: %v", err)
+	}
+	created, err := database.ReadTask("versioned")
+	if err != nil {
+		t.Fatalf("ReadTask after create: %v", err)
+	}
+	if created.Version != 0 {
+		t.Fatalf("created version = %d, want 0", created.Version)
+	}
+	if created.LeaseUntil != nil {
+		t.Errorf("created lease_until = %v, want nil", created.LeaseUntil)
+	}
+
+	for want := int64(1); want <= 3; want++ {
+		current, err := database.ReadTask("versioned")
+		if err != nil {
+			t.Fatalf("ReadTask before write %d: %v", want, err)
+		}
+		current.Title = fmt.Sprintf("title %d", want)
+		if err := database.UpdateTask(current, nil); err != nil {
+			t.Fatalf("UpdateTask %d: %v", want, err)
+		}
+		stored, err := database.ReadTask("versioned")
+		if err != nil {
+			t.Fatalf("ReadTask after write %d: %v", want, err)
+		}
+		if stored.Version != want {
+			t.Errorf("version after write %d = %d, want %d", want, stored.Version, want)
+		}
+		if current.Version != want {
+			t.Errorf("returned version after write %d = %d, want %d", want, current.Version, want)
+		}
+	}
+}
+
+// TestUpdateTask_ExpectedVersionConflict proves a stale expected version is
+// rejected with *VersionConflictError carrying the expected and current
+// versions, that the row is left unchanged, and that a missing row still maps
+// to *TaskNotFoundError.
+func TestUpdateTask_ExpectedVersionConflict(t *testing.T) {
+	database := setupTestDB(t)
+	defer teardownTestDB(t, database)
+
+	if err := database.CreateTask(&Task{ID: "cas", Title: "original", Status: "todo"}); err != nil {
+		t.Fatalf("CreateTask: %v", err)
+	}
+
+	stale, err := database.ReadTask("cas")
+	if err != nil {
+		t.Fatalf("ReadTask: %v", err)
+	}
+	staleVersion := stale.Version // 0
+
+	stale.Title = "first"
+	if err := database.UpdateTask(stale, &staleVersion); err != nil {
+		t.Fatalf("UpdateTask with fresh expected version: %v", err)
+	}
+
+	second, err := database.ReadTask("cas")
+	if err != nil {
+		t.Fatalf("ReadTask after first update: %v", err)
+	}
+	if second.Version != staleVersion+1 {
+		t.Fatalf("version after first update = %d, want %d", second.Version, staleVersion+1)
+	}
+	second.Title = "second"
+	err = database.UpdateTask(second, &staleVersion)
+	var conflict *VersionConflictError
+	if !errors.As(err, &conflict) {
+		t.Fatalf("UpdateTask with stale expected version error = %v, want *VersionConflictError", err)
+	}
+	if conflict.ID != "cas" || conflict.Expected != staleVersion || conflict.Current != second.Version {
+		t.Errorf("conflict = %+v, want ID cas, expected %d, current %d", conflict, staleVersion, second.Version)
+	}
+	unchanged, err := database.ReadTask("cas")
+	if err != nil {
+		t.Fatalf("ReadTask after conflict: %v", err)
+	}
+	if unchanged.Title != "first" {
+		t.Errorf("title after conflict = %q, want %q", unchanged.Title, "first")
+	}
+
+	missing := &Task{ID: "no-such-task", Title: "Missing", Status: "todo"}
+	expected := int64(0)
+	err = database.UpdateTask(missing, &expected)
+	assertTaskNotFound(t, err)
+}
+
+func TestUpdateTask_ClearsLeaseOnDone(t *testing.T) {
+	database := setupTestDB(t)
+	defer teardownTestDB(t, database)
+
+	if err := database.CreateTask(&Task{ID: "update-done-lease", Title: "Lease", Status: "todo"}); err != nil {
+		t.Fatalf("CreateTask: %v", err)
+	}
+	if _, err := database.StartTask("update-done-lease", "agent:a", time.Now().UTC().Add(30*time.Minute), nil); err != nil {
+		t.Fatalf("StartTask: %v", err)
+	}
+	task, err := database.ReadTask("update-done-lease")
+	if err != nil {
+		t.Fatalf("ReadTask: %v", err)
+	}
+	if task.LeaseUntil == nil {
+		t.Fatal("lease_until = nil, want non-nil")
+	}
+
+	task.Status = "done"
+	if err := database.UpdateTask(task, nil); err != nil {
+		t.Fatalf("UpdateTask: %v", err)
+	}
+	if task.LeaseUntil != nil {
+		t.Errorf("returned lease_until = %v, want nil", task.LeaseUntil)
+	}
+
+	stored, err := database.ReadTask("update-done-lease")
+	if err != nil {
+		t.Fatalf("ReadTask after: %v", err)
+	}
+	if stored.Status != "done" {
+		t.Errorf("status = %q, want %q", stored.Status, "done")
+	}
+	if stored.LeaseUntil != nil {
+		t.Errorf("stored lease_until = %v, want nil", stored.LeaseUntil)
+	}
+}
+
+func TestUpdateTask_KeepsLeaseOnFieldOnlyChange(t *testing.T) {
+	database := setupTestDB(t)
+	defer teardownTestDB(t, database)
+
+	if err := database.CreateTask(&Task{ID: "update-keep-lease", Title: "Original", Status: "todo"}); err != nil {
+		t.Fatalf("CreateTask: %v", err)
+	}
+	if _, err := database.StartTask("update-keep-lease", "agent:a", time.Now().UTC().Add(30*time.Minute), nil); err != nil {
+		t.Fatalf("StartTask: %v", err)
+	}
+	task, err := database.ReadTask("update-keep-lease")
+	if err != nil {
+		t.Fatalf("ReadTask: %v", err)
+	}
+	if task.LeaseUntil == nil {
+		t.Fatal("lease_until = nil, want non-nil")
+	}
+	lease := *task.LeaseUntil
+
+	task.Title = "Renamed"
+	if err := database.UpdateTask(task, nil); err != nil {
+		t.Fatalf("UpdateTask: %v", err)
+	}
+
+	stored, err := database.ReadTask("update-keep-lease")
+	if err != nil {
+		t.Fatalf("ReadTask after: %v", err)
+	}
+	if stored.Title != "Renamed" {
+		t.Errorf("title = %q, want %q", stored.Title, "Renamed")
+	}
+	if stored.Status != "in_progress" {
+		t.Errorf("status = %q, want %q", stored.Status, "in_progress")
+	}
+	if stored.LeaseUntil == nil {
+		t.Fatal("stored lease_until = nil, want non-nil")
+	}
+	if !stored.LeaseUntil.Equal(lease) {
+		t.Errorf("stored lease_until = %v, want %v", stored.LeaseUntil, lease)
 	}
 }

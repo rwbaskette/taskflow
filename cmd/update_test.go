@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"bytes"
+	"strings"
 	"testing"
 
 	"github.com/spf13/cobra"
@@ -174,5 +175,35 @@ func TestUpdateFlagDefaults(t *testing.T) {
 
 	if flag.DefValue != "" {
 		t.Logf("Default value for 'json' = %v", flag.DefValue)
+	}
+}
+
+// TestUpdateCmd_WrongExpectedVersionTypeRejected pins that a non-integer (or
+// fractional) expected_version is rejected at the command boundary with
+// INVALID_ARGUMENT before any write happens.
+func TestUpdateCmd_WrongExpectedVersionTypeRejected(t *testing.T) {
+	binPath, cleanup := buildTaskflowBinary(t)
+	defer cleanup()
+
+	dbDir := t.TempDir()
+	if _, stderr, err := runTaskflow(t, binPath, dbDir, "add", `{"id":"ev-bad","title":"T","description":"d"}`); err != nil {
+		t.Fatalf("add failed: %v\nstderr: %s", err, stderr)
+	}
+
+	for _, doc := range []string{
+		`{"id":"ev-bad","expected_version":"not-an-int"}`,
+		`{"id":"ev-bad","expected_version":1.5}`,
+	} {
+		stdout, stderr, err := runTaskflow(t, binPath, dbDir, "update", doc)
+		if err == nil {
+			t.Fatalf("update %s: expected non-zero exit, got success (stdout=%q)", doc, stdout)
+		}
+		combined := stdout + stderr
+		if !strings.Contains(combined, "INVALID_ARGUMENT") {
+			t.Errorf("update %s: expected INVALID_ARGUMENT, got %q", doc, combined)
+		}
+		if !strings.Contains(combined, "expected_version") {
+			t.Errorf("update %s: expected invalid_parameters expected_version, got %q", doc, combined)
+		}
 	}
 }

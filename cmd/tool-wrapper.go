@@ -63,6 +63,10 @@ execution on a taskflow version check.`,
   taskflow tool-wrapper --output .opencode/plugins/taskflow.ts`,
 	Args: cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, args []string) error {
+		// displayPath is the caller-supplied path used in the JSON document;
+		// outputFile is replaced with the validated absolute path below.
+		displayPath := outputFile
+
 		// Build options
 		toolOpts := &generator.ToolWrapperOptions{
 			BinaryPath: binaryPath,
@@ -100,6 +104,20 @@ execution on a taskflow version check.`,
 		if outputFile != "" {
 			if err := os.WriteFile(outputFile, []byte(code), 0644); err != nil {
 				return fmt.Errorf("writing to file: %w", err)
+			}
+			if jsonOutput() {
+				emitJSON(struct {
+					Status    string `json:"status"`
+					Operation string `json:"operation"`
+					Path      string `json:"path"`
+					Version   string `json:"version"`
+				}{
+					Status:    "ok",
+					Operation: "tool-wrapper",
+					Path:      displayPath,
+					Version:   version.Version,
+				})
+				return nil
 			}
 			fmt.Fprintf(cmd.OutOrStdout(), "Generated plugin file: %s\n", outputFile)
 			return nil

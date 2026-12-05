@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/rwbaskette/taskflow/internal/anchor"
 	"github.com/rwbaskette/taskflow/internal/clierr"
@@ -71,6 +72,28 @@ func openDB() *db.DB {
 		os.Exit(2)            // unreachable; keeps openDB provably noreturn here
 	}
 	database, err := db.NewDB(path)
+	if err != nil {
+		var schemaTooNew *db.SchemaTooNewError
+		if errors.As(err, &schemaTooNew) {
+			printSchemaTooNewError(schemaTooNew) // always exits 2
+		}
+		fatal(err)
+	}
+	return database
+}
+
+// openReadOnly mirrors openDB for the read-only commands (stats, doctor,
+// export). It resolves the default database path, prints the section 6 error
+// contract (exit 2) on anchor and missing-database failures, opens the
+// database without migrations, and maps a schema-newer error to exit 2. It
+// never returns on error; callers defer database.Close().
+func openReadOnly() *db.DB {
+	path, err := db.DefaultDBPath()
+	if err != nil {
+		printAnchorError(err) // always exits 2 (os.Exit(2) is its last statement)
+		os.Exit(2)            // unreachable; keeps openReadOnly provably noreturn here
+	}
+	database, err := db.OpenReadOnly(path)
 	if err != nil {
 		var schemaTooNew *db.SchemaTooNewError
 		if errors.As(err, &schemaTooNew) {
@@ -186,6 +209,55 @@ func printStatusResult(verb string, task *db.Task) {
 	fmt.Printf("  ID: %s\n", task.ID)
 	fmt.Printf("  Title: %s\n", task.Title)
 	fmt.Printf("  Status: %s\n", task.Status)
+}
+
+// printStartResult prints the claim report for start: ID, title, status, lease
+// owner, and the lease deadline in RFC3339.
+func printStartResult(task *db.Task) {
+	fmt.Println("Task started successfully:")
+	fmt.Printf("  ID: %s\n", task.ID)
+	fmt.Printf("  Title: %s\n", task.Title)
+	fmt.Printf("  Status: %s\n", task.Status)
+	fmt.Printf("  Owner: %s\n", task.Actor)
+	leaseUntil := ""
+	if task.LeaseUntil != nil {
+		leaseUntil = task.LeaseUntil.UTC().Format(time.RFC3339)
+	}
+	fmt.Printf("  Lease Until: %s\n", leaseUntil)
+}
+
+// printTouchResult prints the lease-extension report for touch: ID, owner, and
+// the new lease deadline in RFC3339.
+func printTouchResult(task *db.Task) {
+	fmt.Println("Task touched successfully:")
+	fmt.Printf("  ID: %s\n", task.ID)
+	fmt.Printf("  Owner: %s\n", task.Actor)
+	leaseUntil := ""
+	if task.LeaseUntil != nil {
+		leaseUntil = task.LeaseUntil.UTC().Format(time.RFC3339)
+	}
+	fmt.Printf("  Lease Until: %s\n", leaseUntil)
+}
+
+// parseExpectedVersion parses the optional expected_version field for the
+// commands that accept it. It returns nil when the key is absent and exits via
+// fatal with INVALID_ARGUMENT when the value is not an integer >= 0.
+func parseExpectedVersion(doc map[string]interface{}) *int64 {
+	raw, exists := doc["expected_version"]
+	if !exists {
+		return nil
+	}
+
+	version, ok := service.GetIntField(doc, "expected_version")
+	if !ok || version < 0 {
+		fatal(&clierr.CLIError{
+			Code:          clierr.ErrInvalidArgument,
+			Message:       "The 'expected_version' parameter must be an integer greater than or equal to 0.",
+			InvalidParams: map[string]interface{}{"expected_version": raw},
+		})
+	}
+
+	return &version
 }
 
 // pointerReasonText maps an anchor reason to the section 6 pointer-error

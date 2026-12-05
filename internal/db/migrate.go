@@ -22,8 +22,11 @@ var schemaV1 string
 //go:embed schema/v2.sql
 var schemaV2 string
 
+//go:embed schema/v3.sql
+var schemaV3 string
+
 // schemaVersion is the schema version this binary creates and supports.
-const schemaVersion = 2
+const schemaVersion = 3
 
 // sqliteDriverDescription names the SQLite driver and version used in the
 // FTS5-unavailable error message. Keep in sync with go.mod.
@@ -48,6 +51,7 @@ var baselineMigration = migration{version: 1, name: "baseline", sql: schemaV1}
 var migrations = []migration{
 	baselineMigration,
 	{version: 2, name: "logs", sql: schemaV2},
+	{version: 3, name: "concurrency", sql: schemaV3},
 }
 
 // applyMigrations brings conn up to schemaVersion using forward-only

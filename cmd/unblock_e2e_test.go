@@ -152,10 +152,10 @@ func TestTaskUnblock_E2E(t *testing.T) {
 	}
 	t.Logf("list stdout: %s", stdout)
 	addResult := parseTaskJSON(t, stdout)
-	if addResult["Status"] != "todo" {
-		t.Errorf("expected initial status 'todo', got %v", addResult["Status"])
+	if addResult["status"] != "todo" {
+		t.Errorf("expected initial status 'todo', got %v", addResult["status"])
 	}
-	t.Logf("Task added: status=%v, id=%v", addResult["Status"], addResult["ID"])
+	t.Logf("Task added: status=%v, id=%v", addResult["status"], addResult["id"])
 
 	// ---- Step 2: Block the task via CLI ----
 	stdout, stderr, err = runTaskflow(t, binPath, dbDir, "block",
@@ -172,12 +172,12 @@ func TestTaskUnblock_E2E(t *testing.T) {
 		t.Fatalf("task list (verify block) failed: %v\nstderr: %s", err, stderr)
 	}
 	blockResult := parseTaskJSON(t, stdout)
-	if blockResult["Status"] != "blocked" {
-		t.Errorf("expected status 'blocked' after blocking, got %v", blockResult["Status"])
+	if blockResult["status"] != "blocked" {
+		t.Errorf("expected status 'blocked' after blocking, got %v", blockResult["status"])
 	}
 	// Capture the last_updated before unblock for comparison
-	originalLastUpdated, _ := blockResult["LastUpdated"].(string)
-	t.Logf("Task blocked: status=%v, last_updated=%v", blockResult["Status"], blockResult["LastUpdated"])
+	originalLastUpdated, _ := blockResult["last_updated"].(string)
+	t.Logf("Task blocked: status=%v, last_updated=%v", blockResult["status"], blockResult["last_updated"])
 
 	// ---- Step 3: Unblock the task via CLI with description update ----
 	// Add a small delay to ensure last_updated timestamp changes
@@ -199,22 +199,22 @@ func TestTaskUnblock_E2E(t *testing.T) {
 	unblockResult := parseTaskJSON(t, stdout)
 
 	// Verify status is 'todo'
-	if unblockResult["Status"] != "todo" {
-		t.Errorf("expected status 'todo' after unblock, got %v", unblockResult["Status"])
+	if unblockResult["status"] != "todo" {
+		t.Errorf("expected status 'todo' after unblock, got %v", unblockResult["status"])
 	}
 
 	// Verify description was updated
-	if unblockResult["Description"] != newDesc {
-		t.Errorf("expected description %q, got %q", newDesc, unblockResult["Description"])
+	if unblockResult["description"] != newDesc {
+		t.Errorf("expected description %q, got %q", newDesc, unblockResult["description"])
 	}
 
 	// Verify blocked_by is null/empty
-	if unblockResult["BlockedBy"] != nil {
-		t.Errorf("expected blocked_by to be null, got %v", unblockResult["BlockedBy"])
+	if unblockResult["block_reasons"] != nil {
+		t.Errorf("expected blocked_by to be null, got %v", unblockResult["block_reasons"])
 	}
 
 	// Verify last_updated was refreshed (new timestamp should be later than original)
-	newLastUpdated, _ := unblockResult["LastUpdated"].(string)
+	newLastUpdated, _ := unblockResult["last_updated"].(string)
 	if originalLastUpdated != "" && newLastUpdated != "" {
 		origTime, err1 := time.Parse("2006-01-02 15:04:05", originalLastUpdated)
 		newTime, err2 := time.Parse("2006-01-02 15:04:05", newLastUpdated)
@@ -226,7 +226,7 @@ func TestTaskUnblock_E2E(t *testing.T) {
 	}
 
 	t.Logf("Task unblocked: status=%v, description=%v, blocked_by=%v, last_updated=%v",
-		unblockResult["Status"], unblockResult["Description"], unblockResult["BlockedBy"], unblockResult["LastUpdated"])
+		unblockResult["status"], unblockResult["description"], unblockResult["block_reasons"], unblockResult["last_updated"])
 
 	// ---- Step 5: Clean up the test task via CLI ----
 	stdout, stderr, err = runTaskflow(t, binPath, dbDir, "delete",
@@ -293,12 +293,12 @@ func TestTaskUnblock_E2E_NoDescription(t *testing.T) {
 	}
 
 	result := parseTaskJSON(t, stdout)
-	if result["Status"] != "todo" {
-		t.Errorf("expected status 'todo', got %v", result["Status"])
+	if result["status"] != "todo" {
+		t.Errorf("expected status 'todo', got %v", result["status"])
 	}
 
 	// The description should be preserved (may include the block suffix from the block operation)
-	currentDesc, _ := result["Description"].(string)
+	currentDesc, _ := result["description"].(string)
 	if !strings.Contains(currentDesc, originalDesc) {
 		t.Errorf("expected description to contain %q, got %q", originalDesc, currentDesc)
 	}
@@ -406,15 +406,15 @@ func TestTaskUnblock_E2E_DescriptionHandling(t *testing.T) {
 				t.Fatalf("task list failed: %v\nstderr: %s", err, stderr)
 			}
 			result := parseTaskJSON(t, stdout)
-			storedDesc, _ := result["Description"].(string)
+			storedDesc, _ := result["description"].(string)
 			if tc.wantDesc != "" && storedDesc != tc.wantDesc {
 				t.Errorf("expected description %q, got %q", tc.wantDesc, storedDesc)
 			}
 			if tc.wantDescContains != "" && !strings.Contains(storedDesc, tc.wantDescContains) {
 				t.Errorf("expected description to contain %q, got %q", tc.wantDescContains, storedDesc)
 			}
-			if result["Status"] != "todo" {
-				t.Errorf("expected status 'todo' after unblock, got %v", result["Status"])
+			if result["status"] != "todo" {
+				t.Errorf("expected status 'todo' after unblock, got %v", result["status"])
 			}
 
 			// Cleanup
@@ -734,8 +734,8 @@ func TestTaskUnblock_E2E_Idempotency(t *testing.T) {
 		t.Fatalf("task list failed: %v\nstderr: %s", err, stderr)
 	}
 	firstResult := parseTaskJSON(t, stdout)
-	if firstResult["Status"] != "todo" {
-		t.Errorf("expected status 'todo' after first unblock, got %v", firstResult["Status"])
+	if firstResult["status"] != "todo" {
+		t.Errorf("expected status 'todo' after first unblock, got %v", firstResult["status"])
 	}
 
 	// ---- Step 4: Second unblock (should fail - not idempotent) ----

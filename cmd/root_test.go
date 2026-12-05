@@ -82,7 +82,7 @@ func TestPersistentFlags(t *testing.T) {
 }
 
 func TestRootCmdHasSubcommands(t *testing.T) {
-	subcommands := []string{"add", "update", "complete", "block", "list", "reset-timedout"}
+	subcommands := []string{"add", "update", "complete", "block", "list", "reset-timedout", "start", "touch"}
 
 	for _, sub := range subcommands {
 		found := false

@@ -163,7 +163,7 @@ func TestBlockTaskWorkflow(t *testing.T) {
 	}
 
 	// Block the task
-	result, err := service.BlockTask(cfg.DB, "task-004", "Waiting for dependency")
+	result, err := service.BlockTask(cfg.DB, &service.BlockTaskInput{ID: "task-004", Reason: "Waiting for dependency"})
 	if err != nil {
 		t.Fatalf("BlockTask failed: %v", err)
 	}
@@ -251,7 +251,7 @@ func TestListTasksWorkflow(t *testing.T) {
 
 	// Test list with status filter
 	tasks, err = cfg.DB.ListTasks(db.TaskFilter{
-		Status: "done",
+		Statuses: []string{"done"},
 	})
 	if err != nil {
 		t.Fatalf("ListTasks with status filter failed: %v", err)
@@ -428,7 +428,7 @@ func TestMultiCommandSequenceWithBlockAndReset(t *testing.T) {
 	}
 
 	// Step 2: Block the task
-	_, err = service.BlockTask(cfg.DB, "seq-002", "Waiting for API")
+	_, err = service.BlockTask(cfg.DB, &service.BlockTaskInput{ID: "seq-002", Reason: "Waiting for API"})
 	if err != nil {
 		t.Fatalf("BlockTask failed: %v", err)
 	}
@@ -707,7 +707,7 @@ func TestErrorHandling(t *testing.T) {
 	}
 
 	// Test blocking non-existent task
-	_, err = service.BlockTask(cfg.DB, "non-existent", "Won't work")
+	_, err = service.BlockTask(cfg.DB, &service.BlockTaskInput{ID: "non-existent", Reason: "Won't work"})
 	if err == nil {
 		t.Error("expected error for blocking non-existent task")
 	}
@@ -823,8 +823,9 @@ func TestStatusTransitions(t *testing.T) {
 	}
 }
 
-// TestBlockAppendsReasonToDescription tests that blocking appends reason to description
-func TestBlockAppendsReasonToDescription(t *testing.T) {
+// TestBlockLeavesDescriptionUnchanged tests that blocking records the reason
+// in block_reasons and leaves the description byte-identical.
+func TestBlockLeavesDescriptionUnchanged(t *testing.T) {
 	cfg := setupTestDB(t)
 	defer teardownTestDB(t, cfg)
 
@@ -845,20 +846,22 @@ func TestBlockAppendsReasonToDescription(t *testing.T) {
 
 	// Block the task with a reason
 	blockReason := "Waiting for dependency"
-	_, err = service.BlockTask(cfg.DB, "block-desc-001", blockReason)
+	_, err = service.BlockTask(cfg.DB, &service.BlockTaskInput{ID: "block-desc-001", Reason: blockReason})
 	if err != nil {
 		t.Fatalf("BlockTask failed: %v", err)
 	}
 
-	// Verify description was updated with block reason
+	// Verify the description is untouched and the reason is recorded.
 	task, err := cfg.DB.ReadTask("block-desc-001")
 	if err != nil {
 		t.Fatalf("failed to read task: %v", err)
 	}
 
-	expectedDesc := "Original description\n[BLOCKED: " + blockReason + "]"
-	if task.Description != expectedDesc {
-		t.Errorf("expected description '%s', got '%s'", expectedDesc, task.Description)
+	if task.Description != "Original description" {
+		t.Errorf("expected description to stay %q, got %q", "Original description", task.Description)
+	}
+	if len(task.BlockReasons) != 1 || task.BlockReasons[0] != blockReason {
+		t.Errorf("expected block_reasons [%q], got %v", blockReason, task.BlockReasons)
 	}
 }
 
@@ -904,7 +907,7 @@ func TestMultipleTasksInSequence(t *testing.T) {
 		t.Errorf("expected 5 total tasks, got %d", len(allTasks))
 	}
 
-	todoTasks, err := cfg.DB.ListTasks(db.TaskFilter{Status: "todo"})
+	todoTasks, err := cfg.DB.ListTasks(db.TaskFilter{Statuses: []string{"todo"}})
 	if err != nil {
 		t.Fatalf("ListTasks with status filter failed: %v", err)
 	}
@@ -912,7 +915,7 @@ func TestMultipleTasksInSequence(t *testing.T) {
 		t.Errorf("expected 2 todo tasks, got %d", len(todoTasks))
 	}
 
-	doneTasks, err := cfg.DB.ListTasks(db.TaskFilter{Status: "done"})
+	doneTasks, err := cfg.DB.ListTasks(db.TaskFilter{Statuses: []string{"done"}})
 	if err != nil {
 		t.Fatalf("ListTasks with status filter failed: %v", err)
 	}
@@ -1036,7 +1039,7 @@ func TestUnblockNonExistentTask(t *testing.T) {
 	defer teardownTestDB(t, cfg)
 
 	// Attempt to unblock a task that does not exist
-	_, err := service.UnblockTask(cfg.DB, "non-existent-task-id", "")
+	_, err := service.UnblockTask(cfg.DB, &service.UnblockTaskInput{ID: "non-existent-task-id"})
 	if err == nil {
 		t.Fatal("expected error for unblocking non-existent task")
 	}
@@ -1051,5 +1054,193 @@ func TestUnblockNonExistentTask(t *testing.T) {
 	}
 	if !strings.Contains(cliErr.Message, "non-existent-task-id") {
 		t.Errorf("expected error message to contain task ID, got: %v", cliErr.Message)
+	}
+}
+
+// TestLeaseLifecycleIntegration exercises start, touch, a controlled-clock
+// reset, and a re-claim under a new owner.
+func TestLeaseLifecycleIntegration(t *testing.T) {
+	cfg := setupTestDB(t)
+	defer teardownTestDB(t, cfg)
+
+	// Step 2: create a todo task.
+	if err := cfg.DB.CreateTask(&db.Task{
+		ID:          "lease-life",
+		Title:       "Lease Life",
+		Description: "d",
+		Status:      "todo",
+	}); err != nil {
+		t.Fatalf("CreateTask failed: %v", err)
+	}
+
+	// Step 3: start by agent:a.
+	started, err := service.StartTask(cfg.DB, &service.StartTaskInput{
+		ID:           "lease-life",
+		Actor:        "agent:a",
+		LeaseMinutes: 30,
+	})
+	if err != nil {
+		t.Fatalf("StartTask by agent:a failed: %v", err)
+	}
+	if started.Status != "in_progress" {
+		t.Errorf("after start status = %q, want in_progress", started.Status)
+	}
+	if started.Actor != "agent:a" {
+		t.Errorf("after start actor = %q, want agent:a", started.Actor)
+	}
+	if started.LeaseUntil == nil {
+		t.Fatal("after start LeaseUntil is nil, want non-nil")
+	}
+	startLease := *started.LeaseUntil
+
+	// Step 4: touch by agent:a extends the lease.
+	touched, err := service.TouchTask(cfg.DB, &service.TouchTaskInput{
+		ID:           "lease-life",
+		Actor:        "agent:a",
+		LeaseMinutes: 60,
+	})
+	if err != nil {
+		t.Fatalf("TouchTask by agent:a failed: %v", err)
+	}
+	if touched.LeaseUntil == nil {
+		t.Fatal("after touch LeaseUntil is nil, want non-nil")
+	}
+	if !touched.LeaseUntil.After(startLease) {
+		t.Errorf("touch lease %v not later than start lease %v", touched.LeaseUntil, startLease)
+	}
+
+	// Step 5: controlled-clock reset. The live 60-minute lease is <= future,
+	// so exactly one task must be reset.
+	future := time.Now().UTC().Add(24 * time.Hour)
+	results, err := cfg.DB.ResetTimedOutTasks(future, future.Add(-30*time.Minute))
+	if err != nil {
+		t.Fatalf("ResetTimedOutTasks failed: %v", err)
+	}
+	if len(results) != 1 {
+		t.Fatalf("ResetTimedOutTasks returned %d results, want 1", len(results))
+	}
+	resetVersion := results[0].Version
+	if results[0].ID != "lease-life" {
+		t.Errorf("reset ID = %q, want lease-life", results[0].ID)
+	}
+	if results[0].PreviousOwner != "agent:a" {
+		t.Errorf("reset PreviousOwner = %q, want agent:a", results[0].PreviousOwner)
+	}
+	if results[0].PreviousStatus != "in_progress" {
+		t.Errorf("reset PreviousStatus = %q, want in_progress", results[0].PreviousStatus)
+	}
+	if results[0].Status != "todo" {
+		t.Errorf("reset Status = %q, want todo", results[0].Status)
+	}
+	if results[0].LeaseUntil != nil {
+		t.Errorf("reset LeaseUntil = %v, want nil", results[0].LeaseUntil)
+	}
+
+	// A reset keeps the owner.
+	resetRow, err := cfg.DB.ReadTask("lease-life")
+	if err != nil {
+		t.Fatalf("ReadTask after reset failed: %v", err)
+	}
+	if resetRow.Actor != "agent:a" {
+		t.Errorf("after reset actor = %q, want agent:a", resetRow.Actor)
+	}
+
+	// Step 6: a second start by agent:b succeeds with a higher version.
+	restarted, err := service.StartTask(cfg.DB, &service.StartTaskInput{
+		ID:    "lease-life",
+		Actor: "agent:b",
+	})
+	if err != nil {
+		t.Fatalf("StartTask by agent:b failed: %v", err)
+	}
+	if restarted.Status != "in_progress" {
+		t.Errorf("after restart status = %q, want in_progress", restarted.Status)
+	}
+	if restarted.Actor != "agent:b" {
+		t.Errorf("after restart actor = %q, want agent:b", restarted.Actor)
+	}
+	if restarted.LeaseUntil == nil {
+		t.Error("after restart LeaseUntil is nil, want non-nil")
+	}
+	if restarted.Version <= resetVersion {
+		t.Errorf("after restart version = %d, want > reset version %d", restarted.Version, resetVersion)
+	}
+}
+
+// TestRestoreLifecycleIntegration exercises soft delete and restore: the live
+// row disappears, the snapshot carries a deleted_on stamp, restore returns the
+// stored data with a bumped version and no lease, and the snapshot is gone.
+func TestRestoreLifecycleIntegration(t *testing.T) {
+	cfg := setupTestDB(t)
+	defer teardownTestDB(t, cfg)
+
+	if err := cfg.DB.CreateTask(&db.Task{
+		ID:          "restore-life",
+		Title:       "Restore lifecycle",
+		Description: "d",
+		Milestone:   "m1",
+		Status:      "todo",
+		Actor:       "agent:i",
+	}); err != nil {
+		t.Fatalf("CreateTask failed: %v", err)
+	}
+
+	if _, err := cfg.DB.SoftDeleteTask("restore-life"); err != nil {
+		t.Fatalf("SoftDeleteTask failed: %v", err)
+	}
+
+	if _, err := cfg.DB.ReadTask("restore-life"); err == nil {
+		t.Fatal("ReadTask after delete succeeded, want error")
+	}
+
+	snapshots, err := cfg.DB.ListDeletedTasks(db.TaskFilter{ID: "restore-life"})
+	if err != nil {
+		t.Fatalf("ListDeletedTasks failed: %v", err)
+	}
+	if len(snapshots) != 1 {
+		t.Fatalf("ListDeletedTasks returned %d snapshots, want 1", len(snapshots))
+	}
+	snapshot := snapshots[0]
+	if snapshot.DeletedOn.IsZero() {
+		t.Error("snapshot DeletedOn is zero, want a timestamp")
+	}
+
+	restored, err := cfg.DB.RestoreTask("restore-life")
+	if err != nil {
+		t.Fatalf("RestoreTask failed: %v", err)
+	}
+	if restored.Status != "todo" {
+		t.Errorf("restored status = %q, want todo", restored.Status)
+	}
+	if restored.Version != snapshot.Version+1 {
+		t.Errorf("restored version = %d, want %d", restored.Version, snapshot.Version+1)
+	}
+	if restored.LeaseUntil != nil {
+		t.Errorf("restored LeaseUntil = %v, want nil", restored.LeaseUntil)
+	}
+
+	live, err := cfg.DB.ReadTask("restore-life")
+	if err != nil {
+		t.Fatalf("ReadTask after restore failed: %v", err)
+	}
+	if live.Title != "Restore lifecycle" {
+		t.Errorf("restored title = %q, want Restore lifecycle", live.Title)
+	}
+	if live.Description != "d" {
+		t.Errorf("restored description = %q, want d", live.Description)
+	}
+	if live.Milestone != "m1" {
+		t.Errorf("restored milestone = %q, want m1", live.Milestone)
+	}
+	if live.Actor != "agent:i" {
+		t.Errorf("restored actor = %q, want agent:i", live.Actor)
+	}
+
+	remaining, err := cfg.DB.ListDeletedTasks(db.TaskFilter{ID: "restore-life"})
+	if err != nil {
+		t.Fatalf("ListDeletedTasks after restore failed: %v", err)
+	}
+	if len(remaining) != 0 {
+		t.Errorf("ListDeletedTasks after restore returned %d snapshots, want 0", len(remaining))
 	}
 }

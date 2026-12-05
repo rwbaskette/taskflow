@@ -180,3 +180,33 @@ func TestGetIDField_OK(t *testing.T) {
 		t.Errorf("expected trimmed id 'task-42', got %q", id)
 	}
 }
+
+func TestGetIntField(t *testing.T) {
+	if _, ok := GetIntField(map[string]interface{}{}, "missing"); ok {
+		t.Error("expected ok to be false for absent key")
+	}
+
+	if v, ok := GetIntField(map[string]interface{}{"n": float64(1.0)}, "n"); !ok || v != 1 {
+		t.Errorf("expected (1, true), got (%v, %v)", v, ok)
+	}
+
+	if _, ok := GetIntField(map[string]interface{}{"n": float64(1.5)}, "n"); ok {
+		t.Error("expected ok to be false for fractional value")
+	}
+
+	if _, ok := GetIntField(map[string]interface{}{"n": "3"}, "n"); ok {
+		t.Error("expected ok to be false for string value")
+	}
+
+	if _, ok := GetIntField(map[string]interface{}{"n": true}, "n"); ok {
+		t.Error("expected ok to be false for bool value")
+	}
+
+	if v, ok := GetIntField(map[string]interface{}{"n": float64(-7.0)}, "n"); !ok || v != -7 {
+		t.Errorf("expected (-7, true), got (%v, %v)", v, ok)
+	}
+
+	if _, ok := GetIntField(map[string]interface{}{"n": 1e300}, "n"); ok {
+		t.Error("expected ok to be false for value out of int64 range")
+	}
+}

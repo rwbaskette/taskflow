@@ -41,6 +41,9 @@ type ToolArg struct {
 	// Minimum holds the literal JSON Schema minimum number text (for example
 	// "0" or "1") for number arguments; empty means no minimum is emitted.
 	Minimum string
+	// ArrayOf, when non-empty, renders a JSON Schema array whose items are
+	// string enums with these values.
+	ArrayOf []string
 }
 
 // ToolCommand represents a taskflow command definition
@@ -66,6 +69,7 @@ type ToolCommand struct {
 var validSortKeys = []string{
 	"status",
 	"milestone",
+	"sprint",
 	"created",
 	"updated",
 	"id",
@@ -78,16 +82,39 @@ var validSortKeys = []string{
 // the same slice the CLI and database layers validate against (SPEC 6.2).
 var validLogCategories = db.ValidCategories
 
-// listFilterArgs holds the shared argument set for the five list commands
-// (list_all, list_blocked, list_done, list_status_in_progress,
-// list_status_todo). It is read-only: consumers (the wrapper template and
-// tests) never append to or mutate it, so sharing one slice is safe.
-var listFilterArgs = []ToolArg{
-	{Name: "milestone", Type: "string", Description: "Filter by milestone"},
-	{Name: "actor", Type: "string", Description: "Filter by actor"},
-	{Name: "sort_by", Type: "string", Description: "Sort key: one of status, milestone, created, updated, id, title, description, actor", Enum: validSortKeys},
-	{Name: "limit", Type: "number", Description: "Maximum number of tasks to display", Minimum: "0"},
-	{Name: "offset", Type: "number", Description: "Number of tasks to skip", Minimum: "0"},
+// validStatuses is the canonical status enum advertised by taskflow_update's
+// status argument. The CLI normalizes aliases before validation, so the
+// schema lists only the canonical values.
+var validStatuses = []string{
+	"todo",
+	"in_progress",
+	"done",
+	"blocked",
+}
+
+// listStatuses is the status enum advertised by taskflow_list's status array.
+// "all" is accepted by list only, and only when it appears alone.
+var listStatuses = []string{
+	"todo",
+	"in_progress",
+	"done",
+	"blocked",
+	"all",
+}
+
+// listArgs holds the argument set for the single merged taskflow_list tool. It
+// is read-only: consumers (the wrapper template and tests) never append to or
+// mutate it, so sharing one slice is safe.
+var listArgs = []ToolArg{
+	{Name: "status", Type: "array", ArrayOf: listStatuses, Description: "Status filter"},
+	{Name: "milestone", Type: "string", Description: "Milestone filter"},
+	{Name: "sprint", Type: "string", Description: "Sprint filter"},
+	{Name: "actor", Type: "string", Description: "Actor filter"},
+	{Name: "block_reason", Type: "string", Description: "Block reason substring"},
+	{Name: "query", Type: "string", Description: "Search terms"},
+	{Name: "sort_by", Type: "string", Description: "Sort key", Enum: validSortKeys},
+	{Name: "limit", Type: "number", Description: "Max tasks (max 100)", Minimum: "1"},
+	{Name: "offset", Type: "number", Description: "Tasks to skip", Minimum: "0"},
 }
 
 func getToolCommands() []ToolCommand {
@@ -97,96 +124,111 @@ func getToolCommands() []ToolCommand {
 			// empty milestone: the tool asks for an explicit milestone (V1
 			// wrapper parity).
 			Name:        "add",
-			Description: "Add a new task to the task list. Requires id, milestone, title, and description.",
+			Description: "Add a task to the project.",
 			Args: []ToolArg{
 				{Name: "id", Type: "string", Description: "Task ID", Required: true},
 				{Name: "title", Type: "string", Description: "Task title", Required: true},
 				{Name: "description", Type: "string", Description: "Task description", Required: true},
 				{Name: "milestone", Type: "string", Description: "Milestone for the task", Required: true},
-				{Name: "actor", Type: "string", Description: "Actor assigned to the task"},
+				{Name: "sprint", Type: "string", Description: "Sprint"},
+				{Name: "actor", Type: "string", Description: "Assigned actor"},
 			},
 		},
 		{
-			Name:        "block",
-			Description: "Block a task by providing its ID and a reason.",
+			Name: "update",
+			Description: "Update a task. At least one of title, description, status, milestone, sprint, actor, or expected_version " +
+				"is required; an id-only call fails with MISSING_ARGUMENT.",
 			Args: []ToolArg{
 				{Name: "id", Type: "string", Description: "Task ID", Required: true},
-				{Name: "reason", Type: "string", Description: "Reason for blocking the task", Required: true},
+				{Name: "title", Type: "string", Description: "Title"},
+				{Name: "description", Type: "string", Description: "Description"},
+				{Name: "status", Type: "string", Description: "Status", Enum: validStatuses},
+				{Name: "milestone", Type: "string", Description: "Milestone"},
+				{Name: "sprint", Type: "string", Description: "Sprint"},
+				{Name: "actor", Type: "string", Description: "Actor"},
+				{Name: "expected_version", Type: "number", Description: "Expected version", Minimum: "0"},
+			},
+		},
+		{
+			Name:        "start",
+			Description: "Claim a todo task atomically and set a lease. Requires actor; fails if another agent already started the task.",
+			Args: []ToolArg{
+				{Name: "id", Type: "string", Description: "Task ID", Required: true},
+				{Name: "actor", Type: "string", Description: "Actor", Required: true},
+				{Name: "lease_minutes", Type: "number", Description: "Lease minutes (1-1440, default 30)", Minimum: "1"},
+				{Name: "expected_version", Type: "number", Description: "Expected version", Minimum: "0"},
+			},
+		},
+		{
+			Name:        "touch",
+			Description: "Extend the lease on an in-progress task. Only the current owner can touch it.",
+			Args: []ToolArg{
+				{Name: "id", Type: "string", Description: "Task ID", Required: true},
+				{Name: "actor", Type: "string", Description: "Actor", Required: true},
+				{Name: "lease_minutes", Type: "number", Description: "Lease minutes (1-1440, default 30)", Minimum: "1"},
+				{Name: "expected_version", Type: "number", Description: "Expected version", Minimum: "0"},
 			},
 		},
 		{
 			Name:        "complete",
-			Description: "Mark a task as completed by providing its ID.",
+			Description: "Mark a task as done.",
 			Args: []ToolArg{
 				{Name: "id", Type: "string", Description: "Task ID", Required: true},
 			},
 		},
 		{
-			Name:        "delete",
-			Description: "Soft delete a task by moving it to the deleted_tasks table.",
+			Name:        "block",
+			Description: "Block a task with a reason.",
 			Args: []ToolArg{
 				{Name: "id", Type: "string", Description: "Task ID", Required: true},
-			},
-		},
-		{
-			Name:          "list_all",
-			CLISubcommand: "list",
-			Description:   "List all tasks with optional milestone filter.",
-			Args:          listFilterArgs,
-		},
-		{
-			Name:          "list_blocked",
-			CLISubcommand: "list",
-			FixedStatus:   "blocked",
-			Description:   "List blocked tasks with optional milestone filter.",
-			Args:          listFilterArgs,
-		},
-		{
-			Name:          "list_done",
-			CLISubcommand: "list",
-			FixedStatus:   "done",
-			Description:   "List completed tasks with optional milestone filter.",
-			Args:          listFilterArgs,
-		},
-		{
-			Name:          "list_status_in_progress",
-			CLISubcommand: "list",
-			FixedStatus:   "in_progress",
-			Description:   "List in-progress tasks with optional milestone filter.",
-			Args:          listFilterArgs,
-		},
-		{
-			Name:          "list_status_todo",
-			CLISubcommand: "list",
-			FixedStatus:   "todo",
-			Description:   "List todo tasks with optional milestone filter.",
-			Args:          listFilterArgs,
-		},
-		{
-			Name:          "reset_timedout",
-			CLISubcommand: "reset-timedout",
-			Description:   "Reset timed out tasks to todo status. Finds in-progress tasks that have exceeded the specified timeout duration.",
-			Args: []ToolArg{
-				{Name: "minutes", Type: "number", Description: "Timeout duration in minutes (default: 30)", Minimum: "1"},
-			},
-		},
-		{
-			Name:          "start",
-			CLISubcommand: "update",
-			FixedStatus:   "in_progress",
-			Description:   "Start working on a task by moving it to in-progress status.",
-			Args: []ToolArg{
-				{Name: "id", Type: "string", Description: "Task ID", Required: true},
+				{Name: "reason", Type: "string", Description: "Block reason", Required: true},
 			},
 		},
 		{
 			Name:          "unblock",
 			CLISubcommand: "unblock",
-			Description:   "Unblock a previously blocked task, transitioning it from blocked back to todo status. Optionally update the description.",
+			Description:   "Unblock a task, moving it from blocked back to todo.",
 			Args: []ToolArg{
-				{Name: "id", Type: "string", Description: "The unique identifier of the task to unblock", Required: true},
-				{Name: "description", Type: "string", Description: "New description to overwrite the existing description"},
+				{Name: "id", Type: "string", Description: "Task ID", Required: true},
+				{Name: "description", Type: "string", Description: "New description"},
 			},
+		},
+		{
+			Name:        "delete",
+			Description: "Soft delete a task.",
+			Args: []ToolArg{
+				{Name: "id", Type: "string", Description: "Task ID", Required: true},
+			},
+		},
+		{
+			Name:        "restore",
+			Description: "Restore a soft-deleted task. Fails if the ID is already in use.",
+			Args: []ToolArg{
+				{Name: "id", Type: "string", Description: "Task ID", Required: true},
+			},
+		},
+		{
+			Name:        "list",
+			Description: `List tasks with optional filters. status is an array; omit it for all statuses, and use "all" only alone. limit defaults to 20 and is capped at 100.`,
+			Args:        listArgs,
+		},
+		{
+			Name:          "reset_timedout",
+			CLISubcommand: "reset-timedout",
+			Description:   "Reset timed out tasks to todo status.",
+			Args: []ToolArg{
+				{Name: "minutes", Type: "number", Description: "Timeout in minutes (default 30)", Minimum: "1"},
+			},
+		},
+		{
+			Name:        "stats",
+			Description: "Show task, log, database, and usage counts. Read-only.",
+			Args:        []ToolArg{},
+		},
+		{
+			Name:        "doctor",
+			Description: "Check anchor, database integrity, schema version, and index health. Read-only.",
+			Args:        []ToolArg{},
 		},
 		{
 			Name:    "log_add",
@@ -236,12 +278,18 @@ func getToolCommands() []ToolCommand {
 // toolWrapperTmpl is the text/template used to render the OpenCode 2.0
 // plugin. Template data is toolWrapperTmplData.
 var toolWrapperTmpl = template.Must(template.New("tool-wrapper").Funcs(template.FuncMap{
-	// jsonProp returns the JSON Schema property object text for a ToolArg:
-	// a string or number schema, or a string schema with an enum when the
-	// argument carries one.
+	// jsonProp returns the JSON Schema property object text for a ToolArg: a
+	// string or number schema, a string schema with an enum when the argument
+	// carries one, or an array-of-string-enum schema when ArrayOf is set.
 	"jsonProp": func(arg ToolArg) string {
 		desc := fmt.Sprintf("description: %q", arg.Description)
 		switch {
+		case len(arg.ArrayOf) > 0:
+			quoted := make([]string, len(arg.ArrayOf))
+			for i, value := range arg.ArrayOf {
+				quoted[i] = strconv.Quote(value)
+			}
+			return fmt.Sprintf(`{ type: "array", items: { type: "string", enum: [%s] }, %s }`, strings.Join(quoted, ", "), desc)
 		case len(arg.Enum) > 0:
 			quoted := make([]string, len(arg.Enum))
 			for i, value := range arg.Enum {
@@ -335,6 +383,7 @@ function runBinary(bin, args, options) {
       maxBuffer: 16 * 1024 * 1024,
       cwd: options.cwd,
       signal: options.signal,
+      env: { ...process.env, TASKFLOW_CLIENT: "plugin", TASKFLOW_FORMAT: "json" },
     }, (err, stdout, stderr) => {
       if (err) {
         if (options.signal?.aborted || err.signal || err.name === "AbortError") {
