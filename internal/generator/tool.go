@@ -207,7 +207,7 @@ func getToolCommands() []ToolCommand {
 				"Do not log diffs or file contents; git stores those.",
 			Args: []ToolArg{
 				{Name: "query", Type: "string", Description: "Plain search terms; combined with AND"},
-				{Name: "category", Type: "string", Description: "Category: build, test, error, decision, or note. Defaults to note.", Enum: validLogCategories},
+				{Name: "category", Type: "string", Description: "Filter by category: build, test, error, decision, or note. Omit for any category.", Enum: validLogCategories},
 				{Name: "task_id", Type: "string", Description: "Related task ID"},
 				{Name: "actor", Type: "string", Description: "Filter by actor"},
 				{Name: "since", Type: "string", Description: "Inclusive RFC3339 lower bound"},
@@ -223,7 +223,7 @@ func getToolCommands() []ToolCommand {
 				"Do not log diffs or file contents; git stores those.",
 			Args: []ToolArg{
 				{Name: "limit", Type: "number", Description: "Maximum entries to return (default 10, max 100)", Minimum: "1"},
-				{Name: "category", Type: "string", Description: "Category: build, test, error, decision, or note. Defaults to note.", Enum: validLogCategories},
+				{Name: "category", Type: "string", Description: "Filter by category: build, test, error, decision, or note. Omit for any category.", Enum: validLogCategories},
 				{Name: "task_id", Type: "string", Description: "Related task ID"},
 				{Name: "actor", Type: "string", Description: "Filter by actor"},
 				{Name: "since", Type: "string", Description: "Inclusive RFC3339 lower bound"},

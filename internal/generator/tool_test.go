@@ -505,6 +505,28 @@ func TestGenerateToolWrapperLogTools(t *testing.T) {
 		}
 	}
 
+	// The category description differs per tool: add defaults to note, while
+	// search and tail treat an omitted category as no filter.
+	const filterCategoryDesc = `description: "Filter by category: build, test, error, decision, or note. Omit for any category."`
+	const defaultCategoryDesc = `description: "Category: build, test, error, decision, or note. Defaults to note."`
+	for _, block := range []struct {
+		name string
+		body string
+	}{{"log_search", search}, {"log_tail", tail}} {
+		if count := strings.Count(block.body, filterCategoryDesc); count != 1 {
+			t.Errorf("%s category description %q count = %d, want 1", block.name, filterCategoryDesc, count)
+		}
+		if strings.Contains(block.body, defaultCategoryDesc) {
+			t.Errorf("%s category description must not default to note", block.name)
+		}
+	}
+	if count := strings.Count(add, defaultCategoryDesc); count != 1 {
+		t.Errorf("log_add category description %q count = %d, want 1", defaultCategoryDesc, count)
+	}
+	if strings.Contains(add, filterCategoryDesc) {
+		t.Error("log_add category description must keep the note default, not the no-filter text")
+	}
+
 	// Pagination schemas carry the documented minimum values.
 	wantProps := []string{
 		`limit: { type: "number", minimum: 1, description: "Maximum entries to return (default 20, max 100)" },`,
