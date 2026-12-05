@@ -607,6 +607,65 @@ go test ./tests/integration/...
 bash scripts/e2e.sh
 ```
 
+### v0.3.0 Log Feature Verification (Milestone 8)
+
+This section records that the append-only `taskflow log` feature (schema v2) was verified end to end for the 0.3.0 release. The scope is two hosts: Windows (win32) and Linux (WSL2 Debian 13, x86_64), both with Go 1.27.3; Node 22.23.5 and npm 10.9.9 for the Windows plugin run, and Node 22.23.5 for the Linux generator integration run. There is no remaining open platform.
+
+| # | Check | Command | Result |
+| --- | --- | --- | --- |
+| 1 | Unit and integration suite | `go test ./... -count=1` | PASS, all packages `ok` |
+| 2 | CLI end-to-end | `go test -tags=integration ./tests/cli/... -count=1` | PASS |
+| 3 | Plugin generator integration | `go test -tags=integration ./internal/generator/... -count=1` | PASS |
+| 4 | Static analysis | `go vet ./...` | PASS |
+| 5 | Standalone scripted e2e | `bash scripts/e2e.sh` | PASS, 48 assertions (the log section adds 18) |
+| 6 | Formatting | `gofmt -l .` after converting `cmd/unblock_e2e_test.go` to LF | PASS for the changed file; `gofmt -l .` lists 43 files, all pre-existing CRLF |
+| 7 | Upgrade rehearsal | genuine v1 database from the shipped 0.2.0 binary, then the 0.3.0 binary | PASS |
+| 8 | Plugin preflight | generated 0.3.0 plugin against the 0.3.0 and 0.2.0 binaries | PASS |
+| 9 | Mixed concurrency | 14 concurrent task and log writers on a temporary `TASKFLOW_DIR` | PASS |
+| 10 | `LOG.md` code paths | grep of tracked Go sources, temporary working directories | PASS, 0 matches, 0 files created |
+| 11 | Linux verification run | `go test ./... -count=1`; `go test -tags=integration ./tests/cli/... -count=1`; `go test -tags=integration ./internal/generator/... -count=1`; `go vet ./...`; `bash scripts/e2e.sh` on WSL2 Debian 13 | PASS (all suites, 48 e2e assertions) |
+
+#### Upgrade rehearsal
+
+The stated fixture `tmp/backup-tasks.db` was absent from this checkout, so a genuine pre-feature v1 database was produced with the installed 0.2.0 binary: `user_version=0`, only the `tasks` and `deleted_tasks` tables, one done task and one soft-deleted row, all synthetic.
+
+- The first 0.3.0 open migrated the file in place to `user_version=2` and created `logs`, `logs_fts`, and the three FTS triggers. The task row and the soft-deleted row compared byte-identical before and after.
+- `log add` (twice), `log search` (the query returned both new entries immediately, and again from a fresh process), and `log tail` (full content plus metadata string) all worked on the just-migrated file.
+- The 0.3.0 binary rejects a database stamped `user_version=3` with plain text and exit code 2: `taskflow: database schema version 3 is newer than the supported version 2`, followed by the upgrade remedy. The shipped 0.2.0 predates the schema gate, so it opens a v2 database for task reads and writes (file unchanged, no corruption) but has no `log` command. The forward-compatible guard exists only from 0.3.0 onward.
+
+#### Plugin preflight
+
+The plugin was generated with `taskflow tool-wrapper --output <temp>/plugin.mjs` into a temporary directory, never `.opencode`. It embeds `TASKFLOW_PLUGIN_VERSION = "0.3.0"`, and the three tools use `["log","add"]`, `["log","search"]`, and `["log","tail"]`.
+
+- Against the 0.3.0 binary the first tool execution succeeded.
+- Against a copied 0.2.0 binary it failed before running any CLI command: `taskflow plugin was generated for taskflow 0.3.0 but the installed taskflow reports 0.2.0; rebuild taskflow and regenerate the plugin: taskflow tool-wrapper --output .opencode/plugins/taskflow.ts`.
+
+#### Mixed concurrency
+
+A fresh temporary `TASKFLOW_DIR` ran 4 parallel `add`, 2 parallel `update`, and 8 parallel `log add` processes. All 15 processes, init included, exited 0 with no `database is locked`. The result was 4 tasks (2 `in_progress`, 2 `todo`), 8 log entries, every concurrently written term individually searchable, `INSERT INTO logs_fts(logs_fts) VALUES('integrity-check')` returned ok, and `user_version=2`.
+
+#### Formatting note
+
+`gofmt -l .` lists 43 files in this checkout only because Git's `core.autocrlf=true` materializes tracked Go files with CRLF. All 43 are pre-existing. The one Go file changed in this milestone, `cmd/unblock_e2e_test.go`, is gofmt-clean: it was converted to LF after the edit, so it left the list, while `gofmt -l .` still lists the pre-existing CRLF files. `gofmt -l .` is not clean in this checkout.
+
+The Linux run also found that a pre-existing test helper forced `CGO_ENABLED=1`; it now uses `CGO_ENABLED=0` to honor the project's no-CGO invariant and to build on hosts without a C compiler.
+
+#### Reproduction
+
+```bash
+go test ./... -count=1
+go test -tags=integration ./tests/cli/... -count=1
+go test -tags=integration ./internal/generator/... -count=1
+go vet ./...
+bash scripts/e2e.sh
+# Linux run (WSL2 Debian 13, x86_64): CGO_ENABLED=0 with the Linux Go 1.27.3 and Node 22.23.5 toolchain.
+# v1 -> v2 rehearsal: build 0.3.0, create a v1 DB with the 0.2.0 binary under a temp TASKFLOW_DIR,
+# copy tasks.db, open it once with 0.3.0, then run log add / log search / log tail,
+# regenerate the plugin into a temp dir, and run a mixed parallel writer burst.
+```
+
+`tmp/` scratch and the full evidence file are gitignored and are not part of the repository.
+
 ### Adding New Commands
 
 1. Create `cmd/newcommand.go` with Cobra command definition

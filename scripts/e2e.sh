@@ -23,21 +23,53 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # cleaned up on exit. Kept under $ROOT/tmp so nothing is written outside the
 # project tree.
 # ---------------------------------------------------------------------------
+# tmp/ is gitignored, so a fresh clone does not have it and mktemp would fail.
+mkdir -p "$ROOT/tmp"
 SCRATCH="$(mktemp -d "${ROOT}/tmp/e2e-scratch.XXXXXX")"
 export TASKFLOW_DIR="$SCRATCH/taskflow-data"
 trap 'rm -rf "$SCRATCH"' EXIT
 
 BIN="$SCRATCH/taskflow"
 
-# CLI runner: always executes with cwd = scratch dir (belt and braces: even
-# without TASKFLOW_DIR the anchor walk would start inside the scratch tree,
-# not the repo). Captures merged stdout+stderr into TF_OUT and the exit code
-# into TF_RC.
+# CLI runner: always executes with cwd = scratch dir. TASKFLOW_DIR keeps the
+# commands off the repository anchor; calls that deliberately clear it must use
+# TF_CWD inside a directory that has its own .taskflow (see the log section).
+# Captures merged stdout+stderr into TF_OUT and the exit code into TF_RC.
+#
+# Two optional knobs, both one-shot: they apply to the next call only and are
+# reset immediately, so they cannot leak into a later assertion.
+#   TF_STDIN     non-empty -> that text becomes the command's stdin (used by
+#                `log add -`).
+#   TF_CWD       working directory for the call; empty -> $SCRATCH.
+#   TF_NO_ENV_DIR 1 -> clear TASKFLOW_DIR (set it to the empty string, which
+#                disables the env branch) inside the subshell, so the .taskflow
+#                anchor walk runs from TF_CWD.
 TF_RC=0
 TF_OUT=""
+TF_STDIN=""
+TF_CWD=""
+TF_NO_ENV_DIR=0
 tf() {
+  local dir="${TF_CWD:-$SCRATCH}"
+  local data="$TF_STDIN"
+  local no_env="$TF_NO_ENV_DIR"
+  local -a runner=(env)
   TF_RC=0
-  TF_OUT="$(cd "$SCRATCH" && "$BIN" "$@" 2>&1)" || TF_RC=$?
+  TF_STDIN=""
+  TF_CWD=""
+  TF_NO_ENV_DIR=0
+  if [ "$no_env" = "1" ]; then
+    # TASKFLOW_DIR= is an empty value, not an unset one; both skip the env
+    # branch in every command, so the anchor walk is what resolves the DB.
+    runner=(env TASKFLOW_DIR=)
+  fi
+  # `cd` and the pipeline sit inside the same subshell, so cwd and captured
+  # output stay scoped to this one call.
+  if [ -n "$data" ]; then
+    TF_OUT="$(cd "$dir" && printf '%s' "$data" | "${runner[@]}" "$BIN" "$@" 2>&1)" || TF_RC=$?
+  else
+    TF_OUT="$(cd "$dir" && "${runner[@]}" "$BIN" "$@" 2>&1)" || TF_RC=$?
+  fi
 }
 
 # ---------------------------------------------------------------------------
@@ -104,7 +136,7 @@ assert_ok "version exits 0" 'taskflow version' version
 # 3. Init: TASKFLOW_DIR set -> creates $TASKFLOW_DIR/tasks.db, no anchor.
 # ---------------------------------------------------------------------------
 echo "== init =="
-assert_ok "init creates the db and prints its path" "db: .*/tasks\.db" init
+assert_ok "init creates the db and prints its path" 'db: .*[\\/]tasks\.db' init
 
 # ---------------------------------------------------------------------------
 # 4. Add two tasks; JSON-argument style.
@@ -184,8 +216,84 @@ assert_fail "add with missing description fails" 'MISSING_ARGUMENT' \
 # 10. where: with TASKFLOW_DIR set it reports the env override, walk skipped.
 # ---------------------------------------------------------------------------
 echo "== where =="
-assert_ok "where reports the env-resolved db" 'db: .*/tasks\.db' where
+assert_ok "where reports the env-resolved db" 'db: .*[\\/]tasks\.db' where
 assert_ok "where reports the env anchor kind" 'anchor: env' where
+
+# ---------------------------------------------------------------------------
+# 11. log (SPEC 12.7): add via positional JSON, -j, and stdin; search; tail;
+#     error paths; then the old anchor path against an isolated DB copy.
+# ---------------------------------------------------------------------------
+echo "== log =="
+LOG_TERM="flaky-linker"
+assert_ok "log add (positional JSON, category build)" '"status":"ok"' \
+  log add "{\"actor\":\"e2e\",\"category\":\"build\",\"content\":\"build failed: $LOG_TERM retry exhausted\"}"
+assert_ok "log add (-j flag, category decision)" '"status":"ok"' \
+  log add -j '{"actor":"e2e","category":"decision","content":"search returns excerpts only; tail returns full content"}'
+# One-shot stdin: tf() pipes TF_STDIN to the binary and clears it again.
+TF_STDIN='{"actor":"e2e","category":"note","content":"stdin-note-marker added through log add -"}'
+assert_ok "log add (stdin via -, category note)" '"status":"ok"' log add -
+
+assert_ok "log search finds the build entry" '"total": 1' log search "{\"query\":\"$LOG_TERM\"}"
+assert_ok "log search excerpt carries the query term" "$LOG_TERM" log search "{\"query\":\"$LOG_TERM\"}"
+assert_ok "log search returns excerpts, not full entries" '"excerpt"' log search "{\"query\":\"$LOG_TERM\"}"
+
+assert_ok "log tail counts the three entries" '"count": 3' log tail '{}'
+assert_ok "log tail returns the stdin entry content" 'stdin-note-marker' log tail '{}'
+assert_ok "log tail returns full content" '"content"' log tail '{}'
+
+# Error paths: an unknown category is INVALID_ARGUMENT, a missing actor is
+# MISSING_ARGUMENT (both JSON on stderr, exit 1).
+assert_fail "log add with an invalid category fails" 'INVALID_ARGUMENT' \
+  log add '{"actor":"e2e","category":"docs","content":"bad category"}'
+assert_fail "log add without an actor fails" 'MISSING_ARGUMENT' \
+  log add '{"category":"note","content":"missing actor"}'
+
+# --- old anchor behavior, isolated -----------------------------------------
+# Isolation rationale: with TASKFLOW_DIR unset the .taskflow anchor walk starts
+# at the cwd and climbs upward. Run from $SCRATCH (the shared cwd used above)
+# the walk would skip the scratch tree and reach the repository anchor, so the
+# command would write to the LIVE database at D:\taskflow\.taskflow. The anchor
+# test therefore runs inside its own project directory, which has its own
+# .taskflow, so the walk stops there and the repository anchor is never reached.
+# The project gets a copy of the env-scoped DB: every command above has already
+# exited, so tasks.db is complete (the WAL is checkpointed on close) and the
+# copy is consistent. TF_NO_ENV_DIR=1 keeps TASKFLOW_DIR empty for these calls.
+ANCHOR_DIR="$SCRATCH/anchor-project"
+ANCHOR_TERM="anchor-only-marker"
+mkdir -p "$ANCHOR_DIR/.taskflow"
+# The copy is only consistent when every CLI process has closed and
+# checkpointed. A clean close truncates the WAL to zero bytes, so only a
+# non-empty sidecar means an open or crashed writer is still holding it.
+if [ -s "$TASKFLOW_DIR/tasks.db-wal" ]; then
+  TF_OUT="non-empty tasks.db-wal ($(wc -c < "$TASKFLOW_DIR/tasks.db-wal") bytes) exists before the anchor copy"
+  TF_RC="wal-present"
+  fail "the anchor copy needs a checkpointed database" "cp tasks.db" "$TF_RC" "no uncheckpointed -wal"
+fi
+cp "$TASKFLOW_DIR/tasks.db" "$ANCHOR_DIR/.taskflow/tasks.db"
+
+TF_CWD="$ANCHOR_DIR"; TF_NO_ENV_DIR=1
+assert_ok "where resolves the directory anchor" 'anchor: dir' where
+TF_CWD="$ANCHOR_DIR"; TF_NO_ENV_DIR=1
+assert_ok "where reports the anchor db path" 'db: .*anchor-project.*tasks\.db' where
+TF_CWD="$ANCHOR_DIR"; TF_NO_ENV_DIR=1
+assert_ok "log add writes through the directory anchor" '"status":"ok"' \
+  log add "{\"actor\":\"e2e\",\"category\":\"note\",\"content\":\"$ANCHOR_TERM written through the anchor\"}"
+TF_CWD="$ANCHOR_DIR"; TF_NO_ENV_DIR=1
+assert_ok "log search finds the anchor-only entry" "$ANCHOR_TERM" log search "{\"query\":\"$ANCHOR_TERM\"}"
+TF_CWD="$ANCHOR_DIR"; TF_NO_ENV_DIR=1
+assert_ok "the anchor db holds only the new entry" '"total": 1' log search "{\"query\":\"$ANCHOR_TERM\"}"
+
+# The anchor run must not have touched the env-scoped DB: still three entries,
+# and the anchor-only term is absent there.
+assert_ok "env db still holds exactly three entries" '"total": 3' log search '{}'
+tf log search "{\"query\":\"$ANCHOR_TERM\"}"
+if printf '%s' "$TF_OUT" | grep -q '"total": 0'; then
+  COUNT=$((COUNT + 1))
+else
+  TF_RC="anchor-leak"
+  fail "the anchor run must not write to the env db" "log search '{\"query\":\"$ANCHOR_TERM\"}'" \
+    "$TF_RC" '"total": 0'
+fi
 
 # ---------------------------------------------------------------------------
 # Summary.
