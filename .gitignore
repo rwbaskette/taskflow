@@ -37,5 +37,7 @@ go.work.sum
 .vscode/
 tmp/
 *.md
+# Keep the agent guide under version control; it is real project documentation.
+!AGENTS.md
 
 taskflow
