@@ -676,8 +676,8 @@ func TestPluginLogToolSchemas(t *testing.T) {
 func TestPluginVersionMatchesPackageVersion(t *testing.T) {
 	// The plugin embeds internal/version.Version; this pins the release
 	// coupling described in SPEC 11.3.
-	if version.Version != "0.3.0" {
-		t.Fatalf("version.Version = %q, want 0.3.0", version.Version)
+	if version.Version != "0.4.0" {
+		t.Fatalf("version.Version = %q, want 0.4.0", version.Version)
 	}
 	src, err := generator.GenerateToolWrapper(&generator.ToolWrapperOptions{BinaryPath: "taskflow", Version: version.Version})
 	if err != nil {
@@ -954,7 +954,7 @@ try {
 	for _, want := range []string{
 		"EXPECTED_FAILURE: taskflow complete failed:",
 		`"status":"error"`,
-		"task with ID",
+		"No task found with id",
 	} {
 		if !strings.Contains(stderr, want) {
 			t.Errorf("stderr missing %q; stderr:\n%s", want, stderr)
